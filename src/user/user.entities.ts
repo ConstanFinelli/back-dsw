@@ -22,7 +22,7 @@ export class User {
   phoneNumber?: string; // Cambiar de number a string
 
   // Contraseña encriptada
-  @Property()
+  @Property({ hidden: true })
   password!: string;
 
   // Relación con la categoría

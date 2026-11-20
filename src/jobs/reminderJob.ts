@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import orm from '../shared/db/orm.js';
 import { Reservation } from '../reservation/reservation.entities.js';
 import { mailService } from '../services/mailService.js';
+import { parseArgentinaDate } from '../shared/utils/dateUtils.js';
 
 /**
  * Función principal que busca reservas próximas a 24 horas y envía los recordatorios.
@@ -31,7 +32,9 @@ export async function checkAndSendReminders(): Promise<{ processed: number; sent
       Reservation,
       {
         ReservationDate: { $gte: today, $lte: dayAfterTomorrow },
-        status: { $nin: ['cancelada', 'ausente'] },
+        // Solo reservas confirmadas/en curso reciben recordatorio: los holds de pago
+        // y los estados liberadores no generan recordatorios.
+        status: { $nin: ['cancelada', 'ausente', 'pendiente_pago', 'expirada', 'pago_rechazado'] },
         reminderSentAt: null,
       },
       {
@@ -52,7 +55,7 @@ export async function checkAndSendReminders(): Promise<{ processed: number; sent
 
         // Construir la fecha y hora completa del turno
         const [hours, minutes] = reservation.ReservationTime.split(':').map(Number);
-        const matchDateTime = new Date(reservation.ReservationDate);
+        const matchDateTime = parseArgentinaDate(reservation.ReservationDate);
         matchDateTime.setHours(hours, minutes, 0, 0);
 
         const msUntilMatch = matchDateTime.getTime() - now.getTime();

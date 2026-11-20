@@ -7,15 +7,88 @@ import { Pitch } from "../pitch/pitch.entities.js";
 import { PitchRepository } from "../pitch/pitch.repository.js";
 import { BusinessRepository } from "../business/business.repository.js";
 import { Schema } from "express-validator";
-import { FilterQuery } from "@mikro-orm/core";
+import { FilterQuery, LockMode } from "@mikro-orm/core";
+import { Payment, PaymentStatus } from "../payment/payment.entities.js";
 import { checkAndSendReminders } from "../jobs/reminderJob.js";
 import { mailService } from "../services/mailService.js";
+import { mercadoPagoService } from "../payment/mercadopago.service.js";
+import { pitchBusinessInactiveError } from "../middlewares/businessActive.middleware.js";
+import { AuthenticatedRequest } from "../middlewares/auth.middleware.js";
+import { Roles } from "../constants/roles.js";
+import {
+  PAYMENT_HOLD_MINUTES,
+  RELEASED_STATUSES,
+  RESERVATION_STATUS,
+  STATUS_VALUES,
+  addMinutes,
+  isFinalStatus,
+  isValidTransition,
+} from "./reservationStateMachine.js";
 
 const repository = new ReservationRepository();
 
 const em = orm.em.fork();
 
-const STATUS_VALUES = ['pendiente', 'en curso', 'cancelada', 'completada', 'ausente'];
+/**
+ * Estados cuyo cambio de estado lo define el webhook de Mercado Pago.
+ * `PUT /update/:id` no puede asignarlos: un usuario/owner no debe poder
+ * simular pagos (pendiente_pago -> confirmada, listo_pagar -> en curso).
+ */
+const PAYMENT_MANAGED_STATUSES: readonly string[] = [
+  RESERVATION_STATUS.PENDING_PAYMENT,
+  RESERVATION_STATUS.CONFIRMED,
+  RESERVATION_STATUS.READY_TO_PAY,
+  RESERVATION_STATUS.IN_PROGRESS,
+];
+
+const PAYMENT_TRANSITION_ERROR =
+  'Las transiciones entre estados de pago son automáticas. Use el endpoint correspondiente o contacte a ADMIN.';
+
+/**
+ * `listo_pagar` -> `ausente`: el dueño del negocio declara manualmente que el
+ * cliente no se presentó (no pagó el resto dentro de la hora previa al turno).
+ * Es una decisión de negocio: solo OWNER/ADMIN.
+ */
+const ABSENT_MARK_ERROR = 'Solo el dueño o administrador puede marcar como ausente';
+
+/**
+ * Estados desde los que el cliente/owner puede cancelar la reserva.
+ *
+ * Debe coincidir con las transiciones de cancelación de `VALID_TRANSITIONS`
+ * (esto es, los estados que admiten `cancelada`) y excluir los estados
+ * terminales (`completada`, `cancelada`, `ausente`, `expirada`,
+ * `pago_rechazado`) y `en curso`.
+ */
+const CANCELLABLE_STATUSES: readonly string[] = [
+  RESERVATION_STATUS.PENDING_PAYMENT,
+  RESERVATION_STATUS.CONFIRMED,
+  RESERVATION_STATUS.READY_TO_PAY,
+];
+
+/** Detecta violación del índice único parcial (reserva duplicada) en Postgres. */
+function isUniqueSlotViolation(error: unknown): boolean {
+  const err = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const code = err?.code ?? err?.cause?.code;
+  const message = `${err?.message ?? ''} ${err?.cause?.message ?? ''}`;
+  return code === '23505' || /idx_unique_reservation_slot|duplicate key/i.test(message);
+}
+
+function sendSlotConflict(res: Response): void {
+  res.status(409).json({
+    error: 'The selected time slot is already booked for this pitch.',
+  });
+}
+
+/** Normaliza una fecha (Date o string ISO) a 'YYYY-MM-DD' local. */
+function toDateOnlyString(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/** Normaliza una hora a 'HH:MM' (acepta 'HH:MM' y 'HH:MM:SS'). */
+function toTimeOnlyString(value: string): string {
+  return value.slice(0, 5);
+}
 
 export const ReservationSchema:Schema = {
   ReservationDate: {
@@ -47,7 +120,8 @@ export const ReservationSchema:Schema = {
           ReservationTime: value,
           ReservationDate: req.body.ReservationDate,
           pitch: pitchId,
-          status: { $ne: 'cancelada' },
+          // Los estados que liberan el slot no bloquean la disponibilidad
+          status: { $nin: RELEASED_STATUSES },
         };
         if (reservationId && !Number.isNaN(reservationId)) {
           overlapFilter.id = { $ne: reservationId };
@@ -132,6 +206,34 @@ export const ReservationSchema:Schema = {
   },
 };
 
+/**
+ * Regla: la fecha/hora de una reserva debe ser futura.
+ * Devuelve el mensaje de error correspondiente, o `null` si el slot es válido.
+ */
+export function reservationDateTimeError(
+  ReservationDate: string,
+  ReservationTime: string
+): string | null {
+  try {
+    const [hours, minutes] = ReservationTime.split(':').map(Number);
+    const reserveDate = new Date(ReservationDate + 'T00:00:00');
+
+    if (Number.isNaN(reserveDate.getTime()) || !Number.isFinite(hours) || !Number.isFinite(minutes)) {
+      return 'Fecha u hora inválida';
+    }
+
+    reserveDate.setHours(hours, minutes, 0, 0);
+
+    if (reserveDate <= new Date()) {
+      return 'El horario de reserva ya pasó. Por favor seleccioná una fecha y hora futuras.';
+    }
+
+    return null;
+  } catch (error) {
+    return 'Fecha u hora inválida';
+  }
+}
+
 export const validateDateTime = (req: Request, res: Response, next: NextFunction) => {
     const { ReservationDate, ReservationTime } = req.body;
     
@@ -140,24 +242,13 @@ export const validateDateTime = (req: Request, res: Response, next: NextFunction
         return;
     }
     
-    try {
-        const [hours, minutes] = ReservationTime.split(':').map(Number);
-        const reserveDate = new Date(ReservationDate + 'T00:00:00');
-        reserveDate.setHours(hours, minutes, 0, 0);
-        
-        const now = new Date();
-        
-        if (reserveDate <= now) {
-            res.status(400).json({ 
-                message: 'El horario de reserva ya pasó. Por favor seleccioná una fecha y hora futuras.' 
-            });
-            return;
-        }
-        
-        next();
-    } catch (error) {
-        res.status(400).json({ message: 'Fecha u hora inválida' });
+    const error = reservationDateTimeError(String(ReservationDate), String(ReservationTime));
+    if (error) {
+        res.status(400).json({ message: error });
+        return;
     }
+    
+    next();
 };
 
 async function findAll(req: Request, res: Response) {
@@ -243,9 +334,38 @@ async function findOne(req: Request, res: Response) {
 
 async function add(req: Request, res: Response) {
   try {
-    const reservation = await repository.add(req.body.sanitizedInput);
-    res.status(201).send({ data: reservation });
+    // Fork local por request: NO usar el EntityManager a nivel de módulo.
+    const em = orm.em.fork();
+    const input = req.body.sanitizedInput ?? {};
+
+    // populate obligatorio: sin él, pitch.business no está hidratado.
+    const pitch = await em.findOne(Pitch, { id: Number(input.pitch) }, { populate: ['business'] });
+    if (!pitch) {
+      res.status(400).send({ error: 'Could not find a pitch' });
+      return;
+    }
+
+    // Los montos los calcula el servidor: nunca se toman del cliente.
+    const totalAmount = Math.round(Number(pitch.price) * 100) / 100;
+    const depositPercentage = Number(pitch.business.reservationDepositPercentage); // fracción 0..1
+    const depositAmount = Math.round(totalAmount * depositPercentage * 100) / 100;
+
+    // El estado inicial y el hold de pago los define el servidor; nunca el cliente.
+    const reservationData = {
+      ...input,
+      status: RESERVATION_STATUS.PENDING_PAYMENT,
+      paymentExpiresAt: addMinutes(new Date(), PAYMENT_HOLD_MINUTES),
+      totalAmount,
+      depositAmount,
+    };
+
+    const reservation = await repository.add(reservationData);
+    res.status(201).send({ data: reservation, expiresAt: reservation.paymentExpiresAt });
   } catch (e: any) {
+    if (isUniqueSlotViolation(e)) {
+      sendSlotConflict(res);
+      return;
+    }
     res.status(400).send({ error: e.message });
   }
 }
@@ -261,12 +381,188 @@ async function remove(req: Request, res: Response) {
 
 async function update(req: Request, res: Response) {
   try {
-    const reservation = await repository.update(
-      Number.parseInt(req.params.id),
-      req.body.sanitizedInput
+    const id = Number.parseInt(req.params.id);
+    const em = orm.em.fork();
+    const reservation = await em.findOne(
+      Reservation,
+      { id },
+      { populate: ['pitch.business', 'user'] }
     );
+
+    if (!reservation) {
+      res.status(404).json({ error: 'Reservation not found' });
+      return;
+    }
+
+    // Los estados terminales no admiten ningún cambio.
+    if (isFinalStatus(reservation.status)) {
+      res.status(400).json({
+        error: `Cannot update a reservation in final status ${reservation.status}`,
+      });
+      return;
+    }
+
+    const input = { ...req.body.sanitizedInput } as Record<string, any>;
+    const requestedStatus = input.status as string | undefined;
+
+    // La cancelación tiene su propio endpoint: cancela los Payments pendientes
+    // e invalida las preferencias en MercadoPago. Asignar `cancelada` por este
+    // endpoint bypasearía esa lógica.
+    if (requestedStatus === RESERVATION_STATUS.CANCELLED) {
+      res.status(400).json({
+        error: 'Para cancelar una reserva use el endpoint PUT /reservations/cancel/:id',
+      });
+      return;
+    }
+
+    if (requestedStatus && requestedStatus !== reservation.status) {
+      // Marcar `ausente` desde `listo_pagar` es una decisión del negocio:
+      // solo OWNER/ADMIN pueden declarar que el cliente no se presentó.
+      if (
+        reservation.status === RESERVATION_STATUS.READY_TO_PAY &&
+        requestedStatus === RESERVATION_STATUS.ABSENT
+      ) {
+        const role = (req as AuthenticatedRequest).user?.category;
+        if (role !== Roles.OWNER && role !== Roles.ADMIN) {
+          res.status(403).json({ error: ABSENT_MARK_ERROR });
+          return;
+        }
+      }
+
+      // Los estados de pago solo los mueve el webhook de Mercado Pago.
+      if (PAYMENT_MANAGED_STATUSES.includes(requestedStatus)) {
+        res.status(400).json({ error: PAYMENT_TRANSITION_ERROR });
+        return;
+      }
+
+      if (!isValidTransition(reservation.status, requestedStatus)) {
+        res.status(400).json({
+          error: `Cannot change status from ${reservation.status} to ${requestedStatus}`,
+        });
+        return;
+      }
+    } else {
+      delete input.status;
+    }
+
+    // El usuario de la reserva es inmutable: la reserva pertenece a un cliente concreto.
+    if (input.user !== undefined && Number(input.user) !== Number(reservation.user?.id)) {
+      res.status(400).json({
+        error: 'Cannot change the user of a reservation',
+      });
+      return;
+    }
+    delete input.user;
+
+    const changesDate =
+      input.ReservationDate !== undefined &&
+      toDateOnlyString(input.ReservationDate) !== toDateOnlyString(reservation.ReservationDate);
+    const changesTime =
+      input.ReservationTime !== undefined &&
+      toTimeOnlyString(input.ReservationTime) !== toTimeOnlyString(reservation.ReservationTime);
+    const changesPitch =
+      input.pitch !== undefined &&
+      reservation.pitch?.id !== undefined &&
+      Number(input.pitch) !== Number(reservation.pitch.id);
+    const changesSlot = changesDate || changesTime || changesPitch;
+
+    // Cambiar la cancha es una decisión de plataforma: solo ADMIN.
+    if (changesPitch && (req as AuthenticatedRequest).user?.category !== Roles.ADMIN) {
+      res.status(403).json({ error: 'Only system admin can change pitch' });
+      return;
+    }
+
+    // Con la seña paga el slot queda bloqueado: solo se admite cambiar `status`.
+    // Se ignoran los campos de slot reenviados sin cambios (el PUT exige el objeto completo).
+    if (
+      changesSlot &&
+      (reservation.status === RESERVATION_STATUS.CONFIRMED ||
+        reservation.status === RESERVATION_STATUS.IN_PROGRESS)
+    ) {
+      const statusLabel =
+        reservation.status === RESERVATION_STATUS.IN_PROGRESS ? 'in progress' : 'confirmed';
+      res.status(400).json({
+        error: `Cannot modify date, time, pitch or user while the reservation is ${statusLabel}`,
+      });
+      return;
+    }
+
+    if (!changesSlot) {
+      ['ReservationDate', 'ReservationTime', 'pitch'].forEach((field) => delete input[field]);
+    }
+
+    // Una reserva no puede mudarse a una cancha de otro negocio.
+    if (changesPitch) {
+      const targetPitch = await em.findOne(
+        Pitch,
+        { id: Number(input.pitch) },
+        { populate: ['business'] }
+      );
+
+      if (!targetPitch) {
+        res.status(400).json({ error: 'Could not find a pitch' });
+        return;
+      }
+
+      if (Number(targetPitch.business.id) !== Number(reservation.pitch.business.id)) {
+        res.status(400).json({
+          error: 'Cannot move a reservation to a pitch from another business',
+        });
+        return;
+      }
+
+      // El negocio destino debe estar habilitado para recibir reservas.
+      const inactiveError = pitchBusinessInactiveError(targetPitch);
+      if (inactiveError) {
+        res.status(400).json({ error: inactiveError });
+        return;
+      }
+
+      // Mientras no haya pago, los montos dependen de la cancha: recalcular.
+      if (reservation.status === RESERVATION_STATUS.PENDING_PAYMENT) {
+        const totalAmount = Math.round(Number(targetPitch.price) * 100) / 100;
+        const depositPercentage = Number(targetPitch.business.reservationDepositPercentage); // fracción 0..1
+        reservation.totalAmount = totalAmount;
+        reservation.depositAmount = Math.round(totalAmount * depositPercentage * 100) / 100;
+      }
+    }
+
+    // Solo se exige fecha/hora futura cuando el slot realmente cambia: marcar
+    // `en curso` o `completada` sobre una reserva cuya fecha ya pasó es legítimo.
+    if (changesDate || changesTime) {
+      const nextDate = toDateOnlyString(input.ReservationDate ?? reservation.ReservationDate);
+      const nextTime = toTimeOnlyString(input.ReservationTime ?? reservation.ReservationTime);
+      const dateTimeError = reservationDateTimeError(nextDate, nextTime);
+
+      if (dateTimeError) {
+        res.status(400).json({ message: dateTimeError });
+        return;
+      }
+    }
+
+    const effectiveStatus = (input.status as string | undefined) ?? reservation.status;
+    if (input.pitchRating !== undefined) {
+      // Solo la transición `en curso` -> `completada` habilita la calificación.
+      const isCompletingTransition =
+        reservation.status === RESERVATION_STATUS.IN_PROGRESS &&
+        effectiveStatus === RESERVATION_STATUS.COMPLETED;
+
+      if (!isCompletingTransition) {
+        res.status(400).json({
+          error: 'pitchRating can only be set on completed reservations',
+        });
+        return;
+      }
+    }
+
+    em.assign(reservation, input);
+    await em.flush();
     res.send({ message: "Reservation updated successfully", data: reservation });
   } catch (e: any) {
+    if (isUniqueSlotViolation(e)) {
+      sendSlotConflict(res);
+      return;
+    }
     res.status(400).send({ error: e.message });
   }
 }
@@ -281,11 +577,202 @@ async function findOccupiedSlotsByPitch(req: Request, res: Response) {
   }
 }
 
+/** Resultado interno de `cancel`: se responde recién después del commit. */
+type CancelOutcome =
+  | { kind: 'not_found' }
+  | { kind: 'invalid_state'; status: string }
+  | {
+      kind: 'cancelled';
+      reservation: Reservation;
+      cancelledPayments: number;
+      preferenceIds: string[];
+    };
+
+/**
+ * Invalida en MercadoPago las preferencias de los pagos cancelados.
+ *
+ * Best-effort y posterior al commit: si MP falla (credenciales, red, 404) la
+ * reserva igual queda cancelada en la DB. `cancelPreference` no lanza, pero se
+ * usa `Promise.allSettled` como red de seguridad ante errores inesperados.
+ */
+async function invalidatePreferenceIds(preferenceIds: readonly string[]): Promise<void> {
+  if (preferenceIds.length === 0) return;
+
+  const results = await Promise.allSettled(
+    preferenceIds.map((preferenceId) => mercadoPagoService.cancelPreference(preferenceId))
+  );
+
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      const reason =
+        result.reason instanceof Error ? result.reason.message : String(result.reason);
+      console.warn(
+        `[cancel] No se pudo invalidar la preferencia ${preferenceIds[index]}: ${reason}`
+      );
+    }
+  });
+}
+
+/**
+ * Cancela una reserva y todos sus `Payment` pendientes en una única
+ * transacción con `PESSIMISTIC_WRITE` sobre la reserva.
+ *
+ * El lock sobre `Reservation` es el mismo punto de serialización que usan
+ * `reconcileAndTransition` (Fase 1) y el expiry job (Fase 2), y se toma en el
+ * mismo orden (Reservation primero). Así se serializa la cancelación contra la
+ * reconciliación: si la reconciliación gana el lock, la reserva ya no está en
+ * un estado cancelable y se rechaza; si la cancelación gana, la reconciliación
+ * espera al commit y luego ve `cancelada` (RESERVATION_IN_FINAL_STATE).
+ *
+ * Nota: los `Payment` pendientes se cancelan en la DB dentro de la transacción.
+ * Las preferencias asociadas se invalidan en MercadoPago después del commit
+ * (best-effort, fuera del lock): se actualiza su `date_of_expiration` a una
+ * fecha pasada para que no puedan pagarse. Si esa actualización falla, la
+ * primitiva de reconciliación sigue detectando el pago sobre una reserva
+ * cancelada y reporta el conflicto para revisión manual (no se pierde el
+ * registro del cobro).
+ */
 async function cancel(req: Request, res: Response) {
   try {
-    const reservation = await repository.cancel(
-      Number.parseInt(req.params.id));
-    res.send({ message: "Reservation canceled successfully", data: reservation });
+    const reservationId = Number.parseInt(req.params.id);
+
+    const outcome = await orm.em.transactional(async (em): Promise<CancelOutcome> => {
+      // 1. FOR UPDATE sobre la reserva (mismo lock y orden que Fases 1 y 2).
+      const reservation = await em.findOne(
+        Reservation,
+        { id: reservationId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE }
+      );
+
+      if (!reservation) {
+        return { kind: 'not_found' };
+      }
+
+      // 2. Solo se cancela desde los estados iniciales.
+      if (!CANCELLABLE_STATUSES.includes(reservation.status)) {
+        console.warn(
+          `[cancel] Reserva ${reservationId}: cancelación rechazada desde estado '${reservation.status}'.`
+        );
+        return { kind: 'invalid_state', status: reservation.status };
+      }
+
+      // 3. Cancelar TODOS los pagos pendientes (puede haber más de uno por
+      //    reintentos) antes de liberar el slot.
+      const pendingPayments = await em.find(Payment, {
+        reservation: reservation.id,
+        status: PaymentStatus.PENDING,
+      });
+
+      const now = new Date();
+      for (const payment of pendingPayments) {
+        payment.status = PaymentStatus.CANCELLED;
+        payment.statusDetail = 'Reservation cancelled';
+        payment.updatedAt = now;
+      }
+
+      // Preferencias a invalidar en MercadoPago (se hace fuera de la tx).
+      const preferenceIds = pendingPayments
+        .map((payment) => payment.preferenceId)
+        .filter((preferenceId): preferenceId is string => Boolean(preferenceId));
+
+      // 4. Liberar el slot.
+      const previousStatus = reservation.status;
+      reservation.status = RESERVATION_STATUS.CANCELLED;
+
+      await em.flush();
+
+      const paymentIds = pendingPayments.map((payment) => payment.id).join(', ') || 'ninguno';
+      console.log(
+        `[cancel] Reserva ${reservationId} cancelada (estado previo: ${previousStatus}). ` +
+          `Payments pending cancelados: ${pendingPayments.length} (ids: ${paymentIds}).`
+      );
+
+      return {
+        kind: 'cancelled',
+        reservation,
+        cancelledPayments: pendingPayments.length,
+        preferenceIds,
+      };
+    });
+
+    // 5. Responder solo con la transacción ya commiteada.
+    if (outcome.kind === 'not_found') {
+      res.status(404).json({ error: 'Reservation not found' });
+      return;
+    }
+
+    if (outcome.kind === 'invalid_state') {
+      res.status(400).json({
+        error: `Cannot cancel reservation in status ${outcome.status}`,
+      });
+      return;
+    }
+
+    // 6. Invalidar preferencias en MP (best-effort, ya commiteado).
+    await invalidatePreferenceIds(outcome.preferenceIds);
+
+    res.send({
+      message: 'Reservation canceled successfully',
+      data: outcome.reservation,
+      cancelledPayments: outcome.cancelledPayments,
+    });
+  } catch (e: any) {
+    res.status(400).send({ error: e.message });
+  }
+}
+
+/**
+ * Confirmación manual del hold de pago — SOLO ADMIN (herramienta de testing).
+ *
+ * En producción la transición `pendiente_pago` -> `confirmada` la ejecuta el
+ * webhook de Mercado Pago. Este endpoint existe únicamente para que un ADMIN
+ * pueda forzarla manualmente en pruebas; se valida el rol también acá como
+ * defensa en profundidad (el router ya lo restringe).
+ */
+async function confirm(req: Request, res: Response) {
+  try {
+    if ((req as AuthenticatedRequest).user?.category !== Roles.ADMIN) {
+      res.status(403).json({ error: 'Only system admin can confirm a reservation manually' });
+      return;
+    }
+
+    const em = orm.em.fork();
+    const reservation = await em.findOne(Reservation, { id: Number.parseInt(req.params.id) });
+
+    if (!reservation) {
+      res.status(404).json({ error: 'Reservation not found' });
+      return;
+    }
+
+    if (reservation.status === RESERVATION_STATUS.EXPIRED) {
+      res.status(400).json({ error: 'Reservation expired' });
+      return;
+    }
+
+    if (reservation.status !== RESERVATION_STATUS.PENDING_PAYMENT) {
+      res.status(400).json({
+        error: `Reservation cannot be confirmed from status ${reservation.status}`,
+      });
+      return;
+    }
+
+    if (reservation.isExpired()) {
+      reservation.status = RESERVATION_STATUS.EXPIRED;
+      await em.flush();
+      res.status(400).json({ error: 'Reservation expired' });
+      return;
+    }
+
+    if (!isValidTransition(reservation.status, RESERVATION_STATUS.CONFIRMED)) {
+      res.status(400).json({
+        error: `Cannot change status from ${reservation.status} to ${RESERVATION_STATUS.CONFIRMED}`,
+      });
+      return;
+    }
+
+    reservation.status = RESERVATION_STATUS.CONFIRMED;
+    await em.flush();
+    res.json({ data: reservation });
   } catch (e: any) {
     res.status(400).send({ error: e.message });
   }
@@ -394,6 +881,7 @@ export {
   remove,
   update,
   cancel,
+  confirm,
   triggerRemindersManually,
   sendTestReminder
 };

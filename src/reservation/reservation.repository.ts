@@ -1,6 +1,8 @@
+import { RequiredEntityData } from '@mikro-orm/core';
 import { Reservation } from './reservation.entities.js';
 import orm from '../shared/db/orm.js';
 import { Business } from '../business/business.entities.js';
+import { RELEASED_STATUSES } from './reservationStateMachine.js';
 
 export class ReservationRepository {
   public async findAll(): Promise<Reservation[]> {
@@ -39,12 +41,12 @@ export class ReservationRepository {
       if (filters.startDate || filters.endDate) {
         const dateCond: any = {};
         if (filters.startDate) {
-          const sd = new Date(filters.startDate);
+          const sd = new Date(filters.startDate + 'T00:00:00');
           sd.setHours(0, 0, 0, 0);
           dateCond.$gte = sd;
         }
         if (filters.endDate) {
-          const ed = new Date(filters.endDate);
+          const ed = new Date(filters.endDate + 'T23:59:59.999');
           ed.setHours(23, 59, 59, 999);
           dateCond.$lte = ed;
         }
@@ -72,11 +74,11 @@ export class ReservationRepository {
     });
   }
 
-  public async add(reservation: Reservation): Promise<Reservation> {
+  public async add(data: RequiredEntityData<Reservation>): Promise<Reservation> {
     const em = orm.em.fork();
-    em.create(Reservation, reservation);
+    const entity = em.create(Reservation, data);
     await em.flush();
-    return reservation;
+    return entity;
   }
 
   public async remove(id: number): Promise<Reservation> {
@@ -94,15 +96,6 @@ export class ReservationRepository {
     return reservation;
   }
 
-  public async cancel(id: number): Promise<Reservation> {
-    const em = orm.em.fork();
-    const reservation = await em.findOneOrFail(Reservation, { id });
-    const newReservation = reservation;
-    newReservation.status = 'cancelada';
-    em.assign(reservation, newReservation);
-    await em.flush();
-    return reservation;
-  }
 /* obtiene solo fechas y horas ocupadas para validar disponibilidad */
 public async findOccupiedSlotsByPitch(id: number): Promise<{ ReservationDate: Date; ReservationTime: string }[]> {
     const em = orm.em.fork();
@@ -112,7 +105,8 @@ public async findOccupiedSlotsByPitch(id: number): Promise<{ ReservationDate: Da
     return await em.find(Reservation, { 
         pitch: { id },
     ReservationDate: { $gte: today },
-    status: { $ne: 'cancelada' }
+    // Estados que liberan el slot (cancelada/expirada/pago_rechazado) no lo bloquean
+    status: { $nin: RELEASED_STATUSES }
     }, {
         fields: ['ReservationDate', 'ReservationTime'], // ✅ Solo campos necesarios
         orderBy: { ReservationDate: 'asc' }

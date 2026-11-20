@@ -17,8 +17,8 @@ if (!clientUrl && !dbName) {
   throw new Error('No database specified. Please set DB_CLIENT_URL or DB_NAME in your environment.');
 }
 
-// TEMPORAL: Plan 2 refactorizará el manejo de fechas a UTC explícito.
-// El fix de timezone aquí es obligatorio porque pg ignora silenciosamente
+// El timezone lo fija `src/config/env.ts` (primer import de app.ts) y se aplica
+// acá al pool de PostgreSQL. Es obligatorio porque pg ignora silenciosamente
 // la opción driverOptions.timezone (a diferencia de mysql2).
 const timezone = process.env.TZ || 'America/Argentina/Buenos_Aires';
 

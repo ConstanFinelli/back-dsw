@@ -1,5 +1,6 @@
 import nodemailer, { Transporter } from 'nodemailer';
 import { Reservation } from '../reservation/reservation.entities.js';
+import { parseArgentinaDate } from '../shared/utils/dateUtils.js';
 
 class MailService {
   private transporter: Transporter | null = null;
@@ -49,7 +50,7 @@ class MailService {
     const business = pitch.business;
 
     // Formatear fecha para el usuario
-    const dateObj = new Date(reservation.ReservationDate);
+    const dateObj = parseArgentinaDate(reservation.ReservationDate);
     const dateFormatted = dateObj.toLocaleDateString('es-AR', {
       weekday: 'long',
       year: 'numeric',
