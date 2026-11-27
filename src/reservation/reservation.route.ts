@@ -7,7 +7,7 @@ import { validateSchemaWithParams } from "../middlewares/schemaValidation.middle
 import { validateBusinessActive } from "../middlewares/businessActive.middleware.js";
 export const reservationRouter = Router(); // cambio de export y nombre de router para facilidad en app.ts
 
-const allowedFields = ["user", "pitch", "ReservationTime", "ReservationDate", "status", "pitchRating"];
+const allowedFields = ["user", "pitch", "ReservationTime", "ReservationDate", "status", "pitchRating", "userCouponId"];
 
 reservationRouter.get("/findAll", authenticateWithCategories([Roles.ADMIN]), findAll);
 

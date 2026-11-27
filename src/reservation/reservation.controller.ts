@@ -14,6 +14,8 @@ import { mailService } from "../services/mailService.js";
 import { mercadoPagoService } from "../payment/mercadopago.service.js";
 import { pitchBusinessInactiveError } from "../middlewares/businessActive.middleware.js";
 import { AuthenticatedRequest } from "../middlewares/auth.middleware.js";
+import { couponService } from '../coupon/coupon.service.js';
+import { UserCoupon } from '../user_coupon/user_coupon.entities.js';
 import { Roles } from "../constants/roles.js";
 import {
   PAYMENT_HOLD_MINUTES,
@@ -77,6 +79,11 @@ function sendSlotConflict(res: Response): void {
   res.status(409).json({
     error: 'The selected time slot is already booked for this pitch.',
   });
+}
+
+/** Redondeo monetario a 2 decimales (evita errores de punto flotante). */
+function round2(value: number | string): number {
+  return Math.round(Number(value) * 100) / 100;
 }
 
 /** Normaliza una fecha (Date o string ISO) a 'YYYY-MM-DD' local. */
@@ -203,6 +210,11 @@ export const ReservationSchema:Schema = {
       options: [STATUS_VALUES],
       errorMessage: 'Status must be: ' + STATUS_VALUES,
     },
+  },
+  userCouponId: {
+    optional: { options: { nullable: true } },
+    isInt: { errorMessage: 'userCouponId must be an integer' },
+    toInt: true,
   },
 };
 
@@ -334,32 +346,104 @@ async function findOne(req: Request, res: Response) {
 
 async function add(req: Request, res: Response) {
   try {
+    const sanitizedInput = (req.body.sanitizedInput ?? {}) as Record<string, any>;
+
+    // Guard strict: req.user es opcional en Express.
+    const user = (req as AuthenticatedRequest).user;
+    if (!user) {
+      res.status(401).send({ error: 'No autenticado' });
+      return;
+    }
+
+    const userId = Number(user.id);
+    const userCouponId = sanitizedInput.userCouponId as number | undefined;
+
+    // Para ADMIN, el dueño del cupón es el usuario de la reserva, no el admin.
+    const couponOwnerId = Number(sanitizedInput.user ?? userId);
+
     // Fork local por request: NO usar el EntityManager a nivel de módulo.
     const em = orm.em.fork();
-    const input = req.body.sanitizedInput ?? {};
 
+    // 1. Precio base. Se capturan escalares ANTES de consumir/limpiar el EM.
     // populate obligatorio: sin él, pitch.business no está hidratado.
-    const pitch = await em.findOne(Pitch, { id: Number(input.pitch) }, { populate: ['business'] });
+    const pitch = await em.findOne(Pitch, { id: Number(sanitizedInput.pitch) }, { populate: ['business'] });
     if (!pitch) {
       res.status(400).send({ error: 'Could not find a pitch' });
       return;
     }
 
-    // Los montos los calcula el servidor: nunca se toman del cliente.
-    const totalAmount = Math.round(Number(pitch.price) * 100) / 100;
+    const originalAmount = round2(pitch.price);
     const depositPercentage = Number(pitch.business.reservationDepositPercentage); // fracción 0..1
-    const depositAmount = Math.round(totalAmount * depositPercentage * 100) / 100;
+    let totalAmount = originalAmount;
+    let discountPercent: number | undefined;
 
-    // El estado inicial y el hold de pago los define el servidor; nunca el cliente.
-    const reservationData = {
-      ...input,
-      status: RESERVATION_STATUS.PENDING_PAYMENT,
-      paymentExpiresAt: addMinutes(new Date(), PAYMENT_HOLD_MINUTES),
-      totalAmount,
-      depositAmount,
-    };
+    // 2. Si se envió userCouponId, validar y consumir el cupón.
+    if (userCouponId) {
+      const validacion = await couponService.validar(userCouponId, couponOwnerId, em);
+      if (!validacion.valido) {
+        res.status(400).send({ error: validacion.motivo });
+        return;
+      }
 
-    const reservation = await repository.add(reservationData);
+      const discount = validacion.userCoupon?.coupon?.discount;
+      if (discount === undefined) {
+        throw new Error('Cupón sin descuento');
+      }
+
+      discountPercent = Number(discount);
+      totalAmount = round2((originalAmount * (100 - discountPercent)) / 100);
+
+      // Validar que el total sea > 0 (descuento < 100%).
+      if (totalAmount <= 0) {
+        res.status(400).send({ error: 'El descuento no puede ser del 100% o más' });
+        return;
+      }
+
+      // Consumir el cupón (atómico).
+      const consumo = await couponService.consumir(userCouponId, couponOwnerId, em);
+      if (!consumo.exito) {
+        res.status(400).send({ error: consumo.motivo });
+        return;
+      }
+
+      // consumir() usa nativeUpdate y no sincroniza el identity map: limpiarlo
+      // evita operar sobre entidades stale en la compensación.
+      em.clear();
+    }
+
+    // 3. El depósito se calcula sobre el total con descuento.
+    const depositAmount = round2(totalAmount * depositPercentage);
+
+    // 4. Crear la reserva (se pasa la relación userCoupon, nunca userCouponId).
+    const { userCouponId: _userCouponId, ...input } = sanitizedInput;
+    let reservation: Reservation;
+    try {
+      reservation = em.create(Reservation, {
+        ...input,
+        user: em.getReference(User, Number(input.user)),
+        pitch: em.getReference(Pitch, Number(input.pitch)),
+        ReservationDate: input.ReservationDate,
+        ReservationTime: input.ReservationTime,
+        originalAmount,
+        totalAmount,
+        discountPercent,
+        userCoupon: userCouponId ? em.getReference(UserCoupon, userCouponId) : null,
+        depositAmount,
+        status: RESERVATION_STATUS.PENDING_PAYMENT,
+        paymentExpiresAt: addMinutes(new Date(), PAYMENT_HOLD_MINUTES),
+        createdAt: new Date(),
+      });
+      // persistAndFlush() devuelve Promise<void>: nunca retorna la entidad.
+      await em.persistAndFlush(reservation);
+    } catch (error) {
+      // COMPENSACIÓN: el insert falló y la reserva nunca se persistió, así que
+      // no hay vínculo que verificar; se libera el cupón consumido.
+      if (userCouponId) {
+        await couponService.liberar(userCouponId, em);
+      }
+      throw error;
+    }
+
     res.status(201).send({ data: reservation, expiresAt: reservation.paymentExpiresAt });
   } catch (e: any) {
     if (isUniqueSlotViolation(e)) {
