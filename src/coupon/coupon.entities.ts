@@ -16,6 +16,12 @@ export class Coupon{
     @Property()
     status!:string
 
+    @Property({ default: false })
+    isWelcome: boolean = false;
+
+    @Property({ default: false })
+    isTemplate: boolean = false;
+
     // Relación con usuarios a través de tabla intermedia
     @OneToMany(() => 'UserCoupon', (userCoupon: UserCoupon) => userCoupon.coupon)
     userCoupons = new Collection<UserCoupon>(this);

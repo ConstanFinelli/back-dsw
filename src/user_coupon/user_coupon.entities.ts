@@ -20,4 +20,7 @@ export class UserCoupon {
 
     @Property({ default: 'active' })
     status?: string; // 'active', 'used', 'expired'
+
+    @Property({ type: 'datetime', nullable: true })
+    usedAt?: Date | null;
 }

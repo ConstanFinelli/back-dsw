@@ -2,6 +2,7 @@ import { Collection, OneToMany, Rel, Entity, Index, ManyToOne, PrimaryKey, Prope
 import { User } from '../user/user.entities.js';
 import { Pitch } from '../pitch/pitch.entities.js';
 import { Payment } from '../payment/payment.entities.js';
+import { UserCoupon } from '../user_coupon/user_coupon.entities.js';
 
 /**
  * Índice único parcial: garantiza a nivel de base de datos que no exista más
@@ -47,11 +48,24 @@ export class Reservation {
   @Property({ nullable: true })
   reminderSentAt?: Date;
 
-  @Property({ type: 'decimal', precision: 10, scale: 2, columnType: 'decimal(10,2)', nullable: true })
+  @Property({ type: 'decimal', precision: 10, scale: 2, columnType: 'decimal(10,2)', nullable: true, runtimeType: 'number' })
   totalAmount?: number;
 
-  @Property({ type: 'decimal', precision: 10, scale: 2, columnType: 'decimal(10,2)', nullable: true })
+  @Property({ type: 'decimal', precision: 10, scale: 2, columnType: 'decimal(10,2)', nullable: true, runtimeType: 'number' })
   depositAmount?: number;
+
+  @Property({ type: 'decimal', precision: 10, scale: 2, nullable: true, runtimeType: 'number' })
+  originalAmount?: number;
+
+  @Property({ type: 'decimal', precision: 5, scale: 2, nullable: true, runtimeType: 'number' })
+  discountPercent?: number;
+
+  @Index({ name: 'idx_reservation_user_coupon_id' })
+  @ManyToOne(() => UserCoupon, {
+    nullable: true,
+    deleteRule: 'set null'
+  })
+  userCoupon?: Rel<UserCoupon> | null;
 
   @OneToMany(() => Payment, (payment) => payment.reservation)
   payments = new Collection<Payment>(this);
