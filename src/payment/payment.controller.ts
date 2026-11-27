@@ -6,6 +6,7 @@ import { Payment, PaymentStatus, PaymentType } from './payment.entities.js';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
 import { Roles } from '../constants/roles.js';
 import { isFinalStatus, RESERVATION_STATUS } from '../reservation/reservationStateMachine.js';
+import { liberarSiVinculado } from '../reservation/reservation.controller.js';
 import {
   MercadoPagoPaymentStatus,
   mercadoPagoErrorResponse,
@@ -444,7 +445,10 @@ export async function reconcileAndTransition(
     const reservation = await em.findOne(
       Reservation,
       { id: reservationId },
-      { lockMode: LockMode.PESSIMISTIC_WRITE }
+      {
+        populate: ['userCoupon'],
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+      }
     );
 
     if (!reservation) {
@@ -589,6 +593,12 @@ export async function reconcileAndTransition(
           );
         } else {
           reservation.status = RESERVATION_STATUS.PAYMENT_REJECTED;
+
+          // El hold venció y la reserva termina sin pago: devolver el cupón.
+          if (reservation.userCoupon) {
+            await liberarSiVinculado(reservation.id, reservation.userCoupon?.id, em);
+          }
+
           console.log(
             `[PAYMENT_REJECTED] Reserva ${reservationId} con hold expirado. ` +
               `Transicionando a pago_rechazado. Slot liberado.`

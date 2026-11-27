@@ -4,6 +4,7 @@ import orm from '../shared/db/orm.js';
 import { Reservation } from '../reservation/reservation.entities.js';
 import { Payment, PaymentStatus } from '../payment/payment.entities.js';
 import { RESERVATION_STATUS } from '../reservation/reservationStateMachine.js';
+import { liberarSiVinculado } from '../reservation/reservation.controller.js';
 
 /**
  * Estados de `Payment` que indican un cobro en curso o ya acreditado. Mientras
@@ -42,7 +43,10 @@ export async function expirePendingReservations(now: Date = new Date()): Promise
       const locked = await txEm.findOne(
         Reservation,
         { id: candidate.id },
-        { lockMode: LockMode.PESSIMISTIC_WRITE }
+        {
+          populate: ['userCoupon'],
+          lockMode: LockMode.PESSIMISTIC_WRITE,
+        }
       );
 
       if (!locked) return false;
@@ -72,6 +76,12 @@ export async function expirePendingReservations(now: Date = new Date()): Promise
 
       locked.status = RESERVATION_STATUS.EXPIRED;
       await txEm.flush();
+
+      // La reserva ya está expirada (no cuenta como activa en la verificación).
+      if (locked.userCoupon) {
+        await liberarSiVinculado(locked.id, locked.userCoupon?.id, txEm);
+      }
+
       console.log(`[ReservationExpiryJob] Reserva ${locked.id} expirada (sin pagos activos).`);
       return true;
     });
