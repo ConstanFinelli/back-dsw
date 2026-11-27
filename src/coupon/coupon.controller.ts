@@ -12,8 +12,8 @@ export const CouponSchema:Schema = {
         notEmpty: true,
         errorMessage: 'Must specify a discount.',
         isFloat: {
-            options: {min:0.0,max:1.0},
-            errorMessage: 'discount must be a float number between 0.0 and 1.0.'
+            options: {min:0,max:100},
+            errorMessage: 'discount must be a number between 0 and 100.'
         }
     },
     expiringDate: {

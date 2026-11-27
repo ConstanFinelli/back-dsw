@@ -1,13 +1,14 @@
-import { Collection, Entity, FloatType, OneToMany, PrimaryKey, Property } from "@mikro-orm/core"
+import { Check, Collection, Entity, OneToMany, PrimaryKey, Property } from "@mikro-orm/core"
 import type { UserCoupon } from "../user_coupon/user_coupon.entities.js";
 
 @Entity()
+@Check({ name: 'coupon_discount_range_check', expression: 'discount >= 0 and discount <= 100' })
 export class Coupon{
     @PrimaryKey()
     id?:number
 
-    @Property()
-    discount = new FloatType;
+    @Property({ type: 'decimal', precision: 5, scale: 2, runtimeType: 'number' })
+    discount!: number;
 
     @Property({fieldName: 'expiringDate'})
     expiringDate!:Date

@@ -12,7 +12,8 @@
     "migration:up": "mikro-orm-esm migration:up",
     "migration:down": "mikro-orm-esm migration:down",
     "migration:list": "mikro-orm-esm migration:list",
-    "migration:pending": "mikro-orm-esm migration:pending"
+    "migration:pending": "mikro-orm-esm migration:pending",
+    "migration:check": "mikro-orm-esm migration:check"
   },
   "repository": {
     "type": "git",
