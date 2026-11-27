@@ -6,8 +6,7 @@ import {
     assignCoupon, 
     updateStatus, 
     remove, 
-    sanitizeAssignInput, 
-    sanitizeStatusInput 
+    sanitizeAssignInput
 } from './user_coupon.controller.js';
 import { authenticateWithCategories } from '../middlewares/auth.middleware.js';
 import { Roles } from '../constants/roles.js';
@@ -26,8 +25,8 @@ userCouponRouter.get('/user/:userId', authenticateWithCategories([Roles.ADMIN, R
 // Asignar un cupón a un usuario (solo admin)
 userCouponRouter.post('/assign', authenticateWithCategories([Roles.ADMIN]), sanitizeAssignInput, assignCoupon);
 
-// Actualizar el estado de un cupón asignado (usuario autenticado o admin)
-userCouponRouter.patch('/updateStatus/:id', authenticateWithCategories([Roles.ADMIN, Roles.USER, Roles.OWNER]), sanitizeStatusInput, updateStatus);
+// Actualizar el estado de un cupón asignado (solo admin)
+userCouponRouter.patch('/updateStatus/:id', authenticateWithCategories([Roles.ADMIN]), updateStatus);
 
 // Eliminar una asignación de cupón (solo admin)
 userCouponRouter.delete('/remove/:id', authenticateWithCategories([Roles.ADMIN]), remove);

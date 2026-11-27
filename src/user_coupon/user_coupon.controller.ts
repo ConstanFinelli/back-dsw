@@ -1,6 +1,8 @@
 import { NextFunction, Request, Response, RequestHandler } from "express";
 import { UserCouponRepository } from "./user_coupon.repository.js";
 import { Roles } from '../constants/roles.js';
+import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
+import { couponService } from '../coupon/coupon.service.js';
 
 const repository = new UserCouponRepository();
 
@@ -23,20 +25,24 @@ const findAll: RequestHandler = async (req, res) => {
 const findOne: RequestHandler = async (req, res) => {
     try {
         const userCouponId = Number.parseInt(req.params.id);
-        const userCoupon = await repository.findOne(userCouponId);
 
-        // Si hay un usuario autenticado (req.user), validar que el cupón sea suyo
-        const authUserId = (req as any).body?.authenticatedUserId;
-        if (authUserId) {
-            const belongs = await repository.belongsToUser(userCouponId, authUserId);
-            if (!belongs) {
-                res.status(403).send({ error: "No tienes permiso para ver este cupón" });
-                return;
-            }
+        // 1. Existencia primero
+        const userCoupon = await repository.findOne(userCouponId);
+        if (!userCoupon) {
+            res.status(404).json({ message: `UserCoupon ${userCouponId} not found` });
+            return;
         }
 
-        if (!userCoupon) {
-            res.status(404).send({ message: `UserCoupon ${userCouponId} not found` });
+        // 2. Identidad del token
+        const user = (req as AuthenticatedRequest).user;
+        if (!user) {
+            res.status(401).json({ error: 'No autenticado' });
+            return;
+        }
+
+        // 3. Propiedad después (ADMIN bypass)
+        if (user.category !== Roles.ADMIN && !(await repository.belongsToUser(userCouponId, Number(user.id)))) {
+            res.status(403).json({ error: 'No tienes permiso para ver este cupón' });
             return;
         }
 
@@ -52,12 +58,16 @@ const findOne: RequestHandler = async (req, res) => {
 const findByUser: RequestHandler = async (req, res) => {
     try {
         const userId = Number.parseInt(req.params.userId);
-        
+
+        const user = (req as AuthenticatedRequest).user;
+        if (!user) {
+            res.status(401).json({ error: 'No autenticado' });
+            return;
+        }
+
         // Validar que solo el usuario pueda ver sus propios cupones o que sea admin
-        const authUserId = (req as any).body?.authenticatedUserId;
-        const userRole = (req as any).body?.userRole;
-        if (authUserId && authUserId !== userId && userRole !== Roles.ADMIN) {
-            res.status(403).send({ error: "No tienes permiso para ver estos cupones" });
+        if (user.category !== Roles.ADMIN && Number(user.id) !== userId) {
+            res.status(403).json({ error: "No tienes permiso para ver estos cupones" });
             return;
         }
 
@@ -90,27 +100,28 @@ const assignCoupon: RequestHandler = async (req, res) => {
 }
 
 /**
- * Actualiza el estado de un cupón asignado
+ * Actualiza el estado de un cupón asignado (solo admin).
+ * Delega en el state machine de CouponService.
  */
 const updateStatus: RequestHandler = async (req, res) => {
-    try {
-        const id = Number.parseInt(req.params.id);
-        const { status } = req.body.sanitizedInput;
-        
-        // Validar que el usuario solo pueda actualizar sus propios cupones o que sea admin
-        if (req.body.authenticatedUserId && req.body.userRole !== Roles.ADMIN) {
-            const belongs = await repository.belongsToUser(id, req.body.authenticatedUserId);
-            if (!belongs) {
-                res.status(403).send({ error: "No tienes permiso para actualizar este cupón" });
-                return;
-            }
-        }
+    const { id } = req.params;
+    const { status } = req.body;
 
-        const userCoupon = await repository.updateStatus(id, status);
-    res.status(200).send({ data: userCoupon, message: "Estado actualizado exitosamente" });
-    return;
-    } catch (e: any) {
-        res.status(400).send({ error: e.message });
+    try {
+        await couponService.actualizarEstado(Number(id), status);
+        res.json({ message: 'Estado actualizado' });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+
+        if (message === 'Cupón no encontrado') {
+            res.status(404).json({ error: message });
+            return;
+        }
+        if (message.includes('reservas activas') || message.includes('Transición inválida')) {
+            res.status(400).json({ error: message });
+            return;
+        }
+        throw error;
     }
 }
 
