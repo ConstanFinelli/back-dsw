@@ -3,10 +3,8 @@ import {
     findAll, 
     findOne, 
     findByUser, 
-    assignCoupon, 
     updateStatus, 
-    remove, 
-    sanitizeAssignInput
+    remove 
 } from './user_coupon.controller.js';
 import { authenticateWithCategories } from '../middlewares/auth.middleware.js';
 import { Roles } from '../constants/roles.js';
@@ -21,9 +19,6 @@ userCouponRouter.get('/getOne/:id', authenticateWithCategories([Roles.ADMIN, Rol
 
 // Obtener todos los cupones de un usuario específico (usuario autenticado o admin)
 userCouponRouter.get('/user/:userId', authenticateWithCategories([Roles.ADMIN, Roles.USER, Roles.OWNER]), findByUser);
-
-// Asignar un cupón a un usuario (solo admin)
-userCouponRouter.post('/assign', authenticateWithCategories([Roles.ADMIN]), sanitizeAssignInput, assignCoupon);
 
 // Actualizar el estado de un cupón asignado (solo admin)
 userCouponRouter.patch('/updateStatus/:id', authenticateWithCategories([Roles.ADMIN]), updateStatus);

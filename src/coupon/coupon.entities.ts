@@ -1,4 +1,4 @@
-import { Check, Collection, Entity, OneToMany, PrimaryKey, Property } from "@mikro-orm/core"
+import { Check, Collection, Entity, ManyToOne, OneToMany, PrimaryKey, Property, Rel } from "@mikro-orm/core"
 import type { UserCoupon } from "../user_coupon/user_coupon.entities.js";
 
 @Entity()
@@ -21,6 +21,17 @@ export class Coupon{
 
     @Property({ default: false })
     isTemplate: boolean = false;
+
+    /**
+     * Cupón de bienvenida que reemplazó a este. Se usa para conservar el
+     * historial de templates de bienvenida sin borrar los anteriores (los
+     * UserCoupon ya asignados siguen apuntando a ellos).
+     */
+    @ManyToOne(() => Coupon, { nullable: true })
+    replacedBy?: Rel<Coupon> | null;
+
+    @Property({ type: 'datetime', nullable: true })
+    replacedAt?: Date | null;
 
     // Relación con usuarios a través de tabla intermedia
     @OneToMany(() => 'UserCoupon', (userCoupon: UserCoupon) => userCoupon.coupon)

@@ -1,5 +1,5 @@
 import orm from '../shared/db/orm.js';
-import { EntityManager, RequiredEntityData } from '@mikro-orm/core';
+import { EntityManager, LockMode, RequiredEntityData } from '@mikro-orm/core';
 import { Coupon } from './coupon.entities.js';
 
 export class CouponRepository {
@@ -56,6 +56,55 @@ export class CouponRepository {
       status: 'activo',
       expiringDate: { $gte: this.endOfDay(new Date()) },
     });
+  }
+
+  /**
+   * Busca el template de bienvenida activo SIN lock (para uso en el hook de registro).
+   * Compatible con status 'activo' y 'active' (compatibilidad legacy).
+   * Si encuentra múltiples candidatos, loguea warning (defensivo, no debería ocurrir
+   * gracias al patrón singleton de Fase 1).
+   */
+  async findActiveWelcomeTemplate(em?: EntityManager): Promise<Coupon | null> {
+    const emToUse = em || this.em;
+
+    const candidates = await emToUse.find(
+      Coupon,
+      {
+        isWelcome: true,
+        isTemplate: true,
+        status: { $in: ['activo', 'active'] },
+        expiringDate: { $gte: this.endOfDay(new Date()) },
+      },
+      { lockMode: LockMode.NONE }
+    );
+
+    if (candidates.length > 1) {
+      console.warn(
+        `[findActiveWelcomeTemplate] WARNING: Se encontraron ${candidates.length} templates de bienvenida activos (IDs: ${candidates.map(c => c.id).join(', ')}). Debería haber solo uno (patrón singleton). Se usará el primero (ID: ${candidates[0].id}).`
+      );
+    }
+
+    return candidates[0] ?? null;
+  }
+
+  /**
+   * Busca el template de bienvenida activo con lock pesimista.
+   * Garantiza atomicidad en la verificación del patrón singleton.
+   * Debe usarse dentro de una transacción.
+   */
+  async findActiveWelcomeTemplateLocked(em: EntityManager): Promise<Coupon | null> {
+    return em.findOne(
+      Coupon,
+      {
+        isWelcome: true,
+        isTemplate: true,
+        status: 'activo',
+        expiringDate: { $gte: this.endOfDay(new Date()) },
+      },
+      {
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+      }
+    );
   }
 }
 

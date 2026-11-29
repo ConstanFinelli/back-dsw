@@ -80,26 +80,6 @@ const findByUser: RequestHandler = async (req, res) => {
 }
 
 /**
- * Asigna un cupón a un usuario (solo admin)
- */
-const assignCoupon: RequestHandler = async (req, res) => {
-    try {
-        const { userId, couponId } = req.body.sanitizedInput;
-        const userCoupon = await repository.assignCouponToUser(userId, couponId);
-    res.status(201).send({ data: userCoupon, message: "Cupón asignado exitosamente" });
-    return;
-    } catch (e: any) {
-        // Mapear mensajes de validación a 404 para claridad
-        if (typeof e?.message === 'string' && (e.message.includes('User') || e.message.includes('Coupon')) && e.message.includes('not found')) {
-            res.status(404).send({ error: e.message });
-            return;
-        }
-        res.status(400).send({ error: e?.message || 'Bad Request' });
-        return;
-    }
-}
-
-/**
  * Actualiza el estado de un cupón asignado (solo admin).
  * Delega en el state machine de CouponService.
  */
@@ -140,24 +120,6 @@ const remove: RequestHandler = async (req, res) => {
 }
 
 /**
- * Middleware para sanitizar el input de asignación de cupón
- */
-const sanitizeAssignInput: RequestHandler = (req, res, next) => {
-    req.body.sanitizedInput = {
-        userId: req.body.userId,
-        couponId: req.body.couponId
-    };
-
-    Object.keys(req.body.sanitizedInput).forEach((key) => {
-        if (req.body.sanitizedInput[key] === undefined) {
-            delete req.body.sanitizedInput[key];
-        }
-    });
-
-    next();
-}
-
-/**
  * Middleware para sanitizar el input de actualización de estado
  */
 const sanitizeStatusInput: RequestHandler = (req, res, next) => {
@@ -178,9 +140,7 @@ export {
     findAll, 
     findOne, 
     findByUser, 
-    assignCoupon, 
     updateStatus, 
     remove, 
-    sanitizeAssignInput, 
     sanitizeStatusInput 
 };

@@ -8,6 +8,18 @@ import { userCouponRepository } from '../user_coupon/user_coupon.repository.js';
 import { User } from '../user/user.entities.js';
 import { Reservation } from '../reservation/reservation.entities.js';
 
+export class WelcomeCouponConflictError extends Error {
+  constructor(
+    public readonly existingCouponId: number,
+    public readonly expiringDate: Date
+  ) {
+    super(
+      `Ya existe un cupón de bienvenida activo (ID: ${existingCouponId}, vence: ${expiringDate.toISOString()})`
+    );
+    this.name = 'WelcomeCouponConflictError';
+  }
+}
+
 export class CouponService {
   private em = orm.em;
 
@@ -24,8 +36,89 @@ export class CouponService {
   }
 
   /**
+   * Crea un nuevo cupón con validación de singleton para cupones de bienvenida.
+   * Si isWelcome=true, verifica que no exista otro cupón de bienvenida activo.
+   * Usa lock pesimista para garantizar atomicidad.
+   */
+  async create(
+    data: {
+      discount: number;
+      expiringDate: Date;
+      status?: string;
+      isWelcome?: boolean;
+    },
+    em?: EntityManager
+  ): Promise<Coupon> {
+    const isWelcome = data.isWelcome ?? false;
+    
+    const run = async (txEm: EntityManager): Promise<Coupon> => {
+      // Si es cupón de bienvenida, validar singleton con lock
+      if (isWelcome) {
+        const existingWelcome = await couponRepository.findActiveWelcomeTemplateLocked(txEm);
+        if (existingWelcome) {
+          throw new WelcomeCouponConflictError(
+            existingWelcome.id!,
+            existingWelcome.expiringDate
+          );
+        }
+      }
+
+      // Forzar isTemplate = isWelcome (solo los cupones de bienvenida son templates)
+      const coupon = txEm.create(Coupon, {
+        discount: data.discount,
+        expiringDate: data.expiringDate,
+        status: data.status ?? 'activo',
+        isWelcome,
+        isTemplate: isWelcome,
+      });
+
+      await txEm.persistAndFlush(coupon);
+      return coupon;
+    };
+
+    return em ? run(em) : this.em.transactional(run);
+  }
+
+  /**
+   * Actualiza un cupón existente.
+   * Si isWelcome=true, valida el patrón singleton con lock pesimista, igual que create().
+   */
+  async update(
+    id: number,
+    data: Partial<Coupon>,
+    em?: EntityManager
+  ): Promise<Coupon> {
+    const run = async (txEm: EntityManager): Promise<Coupon> => {
+      const coupon = await txEm.findOneOrFail(
+        Coupon,
+        { id },
+        { lockMode: LockMode.PESSIMISTIC_WRITE }
+      );
+
+      // Si se marca como cupón de bienvenida, validar singleton con lock.
+      // Se ignora el propio cupón (un template vigente puede seguir siéndolo).
+      if (data.isWelcome === true) {
+        const existingWelcome = await couponRepository.findActiveWelcomeTemplateLocked(txEm);
+        if (existingWelcome && existingWelcome.id !== coupon.id) {
+          throw new WelcomeCouponConflictError(
+            existingWelcome.id!,
+            existingWelcome.expiringDate
+          );
+        }
+      }
+
+      txEm.assign(coupon, data);
+      await txEm.flush();
+      return coupon;
+    };
+
+    return em ? run(em) : this.em.transactional(run);
+  }
+
+  /**
    * Crea el cupón Y su asignación al usuario en una transacción ATÓMICA.
    * Recibe la entidad User ya resuelta por el controller (no la consulta).
+   * Si isWelcome=true, valida el patrón singleton con lock pesimista.
    */
   async assignWithCreate(
     user: User,
@@ -37,19 +130,33 @@ export class CouponService {
     },
     em?: EntityManager
   ): Promise<UserCoupon> {
+    const isWelcome = couponData.isWelcome ?? false;
+    
     const run = async (txEm: EntityManager): Promise<UserCoupon> => {
+      // Si es cupón de bienvenida, validar singleton con lock
+      if (isWelcome) {
+        const existingWelcome = await couponRepository.findActiveWelcomeTemplateLocked(txEm);
+        if (existingWelcome) {
+          throw new WelcomeCouponConflictError(
+            existingWelcome.id!,
+            existingWelcome.expiringDate
+          );
+        }
+      }
+
       const coupon = txEm.create(Coupon, {
         discount: couponData.discount,
         expiringDate: couponData.expiringDate,
         status: couponData.status ?? 'activo',
-        isWelcome: couponData.isWelcome ?? false,
-        isTemplate: false,
+        isWelcome,
+        isTemplate: isWelcome, // Forzar isTemplate = isWelcome
       });
 
       const userCoupon = txEm.create(UserCoupon, {
         user,
         coupon,
         status: 'active',
+        discountAtAssignment: coupon.discount,
       });
 
       await txEm.flush();
@@ -68,6 +175,15 @@ export class CouponService {
    */
   async findWelcomeTemplate(em?: EntityManager): Promise<Coupon | null> {
     return couponRepository.findByWelcome(em);
+  }
+
+  /**
+   * Obtiene el template de bienvenida activo para el hook de registro.
+   * Compatible con status 'activo' y 'active' (compatibilidad legacy).
+   * Retorna null si no existe (no lanza error).
+   */
+  async getActiveWelcomeTemplate(em?: EntityManager): Promise<Coupon | null> {
+    return couponRepository.findActiveWelcomeTemplate(em);
   }
 
   /**

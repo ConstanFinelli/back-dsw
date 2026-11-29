@@ -66,6 +66,7 @@ export class UserCouponRepository {
             user: userId,
             coupon: couponId,
             status: 'active',
+            discountAtAssignment: coupon.discount,
         });
         await emToUse.flush();
         return userCoupon as UserCoupon;
