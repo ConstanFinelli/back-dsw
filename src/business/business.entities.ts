@@ -1,4 +1,4 @@
-import { FloatType, Collection, Entity, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property } from '@mikro-orm/core';
+import { FloatType, Collection, Entity, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Rel } from '@mikro-orm/core';
 import { Locality } from '../locality/locality.entities.js';
 import { User } from '../user/user.entities.js';
 import { Pitch } from '../pitch/pitch.entities.js';
@@ -10,7 +10,7 @@ export class Business {
 
   // relacion del dueño con el negocio
   @OneToOne(() => User, { owner: true })
-  owner!: User;
+  owner!: Rel<User>;
 
   @ManyToOne(() => Locality)
   locality!: Locality;

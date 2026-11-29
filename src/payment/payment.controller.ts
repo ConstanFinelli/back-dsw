@@ -7,6 +7,7 @@ import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
 import { Roles } from '../constants/roles.js';
 import { isFinalStatus, RESERVATION_STATUS } from '../reservation/reservationStateMachine.js';
 import { liberarSiVinculado } from '../reservation/reservation.controller.js';
+import { mailService } from '../services/mailService.js';
 import {
   MercadoPagoPaymentStatus,
   mercadoPagoErrorResponse,
@@ -287,6 +288,19 @@ export interface ReconcileResult {
   conflict?: string;
 }
 
+/**
+ * Resultado interno de la transacción de reconciliación. Además del
+ * `ReconcileResult` público, transporta los datos del pago cuando la seña
+ * pasó a `confirmada` en esta misma transacción. Se consume FUERA de la
+ * transacción (post-commit) para disparar el correo de confirmación.
+ */
+interface ReconcileOutcome extends ReconcileResult {
+  appliedDeposit?: {
+    amount: number;
+    paidAt: Date | null;
+  };
+}
+
 /** Datos de auditoría que vienen dentro del payload crudo de MP (`remote.raw`). */
 interface PaymentPayloadMetadata {
   paidAt?: Date;
@@ -415,6 +429,40 @@ function applyApprovedTransition(reservation: Reservation, payment: Payment): Tr
 }
 
 /**
+ * Recarga la reserva ya commiteada y dispara el correo de confirmación.
+ *
+ * Best-effort: cualquier fallo (populate o envío) se loguea y nunca afecta la
+ * respuesta HTTP ni reintenta el envío.
+ */
+async function sendReservationConfirmationAfterCommit(
+  reservationId: number,
+  payment: { amount: number; paidAt: Date | null }
+): Promise<void> {
+  const readEm = orm.em.fork();
+  const reservation = await readEm.findOne(
+    Reservation,
+    { id: reservationId },
+    {
+      populate: [
+        'user',
+        'pitch.business',
+        'pitch.business.locality',
+        'userCoupon.coupon',
+      ],
+    }
+  );
+
+  if (!reservation) {
+    console.error(
+      `[payment] No se encontró la reserva ${reservationId} para enviar la confirmación por correo.`
+    );
+    return;
+  }
+
+  await mailService.sendReservationConfirmation(reservation, payment);
+}
+
+/**
  * Reconcilia un pago de MercadoPago con su reserva en una única transacción.
  *
  * Pre:  reserva y payment existen; la reserva no está en estado final ni
@@ -437,7 +485,7 @@ export async function reconcileAndTransition(
   mpStatus: MercadoPagoDecision,
   mpPayload: unknown
 ): Promise<ReconcileResult> {
-  return orm.em.transactional(async (em) => {
+  const outcome = await orm.em.transactional(async (em): Promise<ReconcileOutcome> => {
     // 1. FOR UPDATE sobre la reserva: punto de serialización.
     //    Orden canónico Reservation → Payment (ver paso 3). reservationExpiryJob
     //    también toma Reservation primero y ningún job toma Payment antes, así
@@ -564,8 +612,9 @@ export async function reconcileAndTransition(
     //    un estado que lo espere), NO se aborta: MP ya cobró y perder el
     //    registro del Payment impediría conciliarlo. Se persiste el pago sin
     //    mover la reserva y se reporta el conflicto más abajo.
-    const approvedTransitionInvalid =
-      mpStatus === 'approved' && applyApprovedTransition(reservation, payment) === 'invalid';
+    const transitionOutcome: TransitionOutcome | undefined =
+      mpStatus === 'approved' ? applyApprovedTransition(reservation, payment) : undefined;
+    const approvedTransitionInvalid = transitionOutcome === 'invalid';
 
     if (approvedTransitionInvalid) {
       console.error(
@@ -629,12 +678,34 @@ export async function reconcileAndTransition(
     //    siempre, incluso si la transición de la reserva fue inválida.
     await em.flush();
 
+    // 12. Datos para el correo post-commit. Solo cuando la seña recién pasó a
+    //     `confirmada` en esta transacción: nunca en `already_applied` (evita
+    //     duplicados en polling/reintentos) ni en `invalid`.
+    const appliedDeposit =
+      transitionOutcome === 'applied' && payment.type === PaymentType.DEPOSIT
+        ? { amount: Number(payment.amount), paidAt: payment.paidAt ?? null }
+        : undefined;
+
     if (approvedTransitionInvalid) {
-      return { success: true, conflict: 'INVALID_TRANSITION_PERSISTED' };
+      return { success: true, conflict: 'INVALID_TRANSITION_PERSISTED', appliedDeposit };
     }
 
-    return { success: true };
+    return { success: true, appliedDeposit };
   });
+
+  // Post-commit: el `transactional` ya resolvió, así que la reserva y el pago
+  // están persistidos. El envío es best-effort y no bloquea la respuesta.
+  if (outcome.appliedDeposit) {
+    const paymentForEmail = outcome.appliedDeposit;
+    void sendReservationConfirmationAfterCommit(reservationId, paymentForEmail).catch((error) => {
+      console.error(
+        `[payment] Error al enviar la confirmación por correo de la reserva ${reservationId}:`,
+        error
+      );
+    });
+  }
+
+  return outcome;
 }
 
 /**

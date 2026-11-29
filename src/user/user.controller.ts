@@ -1,4 +1,5 @@
 import { NextFunction, Request, response, Response } from "express";
+import { UniqueConstraintViolationException } from "@mikro-orm/core";
 import { UserRepository } from "./user.repository.js";
 import bcrypt from "bcryptjs";
 import { User } from "./user.entities.js";
@@ -8,11 +9,26 @@ import { orm } from "../shared/db/orm.js"
 import { Category } from "../category/category.entities.js";
 import { Schema } from "express-validator";
 import { normalizeEmail } from "../shared/utils/emailNormalizer.js";
+import { couponService } from "../coupon/coupon.service.js";
+import { mailService } from "../services/mailService.js";
+import type { Coupon } from "../coupon/coupon.entities.js";
 
 const userRepository = new UserRepository();
 const categoryRepository = new CategoryRepository();
 
 const em = orm.em.fork()
+
+/**
+ * Detecta la violación del constraint UNIQUE de `user.email` (SQLSTATE 23505).
+ * Cubre la carrera entre el chequeo `findByEmail()` y el INSERT: si dos
+ * requests concurrentes pasan la validación, solo una escritura prospera.
+ */
+function isDuplicateEmailError(e: unknown): boolean {
+    if (!(e instanceof UniqueConstraintViolationException)) return false;
+    const err = e as UniqueConstraintViolationException & { constraint?: string; detail?: string };
+    if (err.constraint) return err.constraint === 'user_email_unique';
+    return /user_email_unique/i.test(err.detail ?? err.message ?? '');
+}
 
 export const UserSchema:Schema = {
     name:{
@@ -275,13 +291,54 @@ async function register(req:Request, res:Response){ // sin middleware
         user.category = defaultCategory;
 
         const newUser = await userRepository.add(user);
+
+        // Guard strict: add() tipa Promise<User | undefined>.
+        if (!newUser?.id) throw new Error('No se pudo crear el usuario');
+        const newUserId = newUser.id;
+
+        // Hook de bienvenida: no bloqueante.
+        // Si falla la asignación, el registro igual se completa (se loguea el error).
+        // El cupón se retiene para enviar el email informativo solo si la asignación tuvo éxito.
+        let welcomeCoupon: Coupon | null = null;
+        try {
+            welcomeCoupon = await couponService.getActiveWelcomeTemplate();
+            if (welcomeCoupon?.id !== undefined) {
+                // Plantilla = fila única compartida: asignar() crea SOLO el UserCoupon.
+                await couponService.asignar(newUserId, welcomeCoupon.id);
+            } else {
+                // No hay cupón de bienvenida activo → el registro continúa normalmente.
+                console.log('[register] No hay cupón de bienvenida activo. Registro continúa sin asignación.');
+            }
+        } catch (e) {
+            welcomeCoupon = null;
+            console.error('Welcome coupon assignment failed:', e);
+        }
+
         const userResponse = { ...newUser, password: undefined }; // Excluir la contraseña del response
         res.status(201).json({
             message: "User created successfully",
             data: userResponse
         });
 
+        // Email de bienvenida: fire-and-forget, fuera del ciclo de respuesta.
+        // Un fallo de envío solo se loguea; nunca afecta el 201 ni el usuario creado.
+        if (welcomeCoupon) {
+            const couponForEmail = welcomeCoupon;
+            setImmediate(() => {
+                void mailService.sendWelcomeEmail(newUser, couponForEmail).catch((e) => {
+                    console.error('Welcome email failed:', e);
+                });
+            });
+        }
+
     } catch(e) {
+        // Carrera de registros concurrentes: el chequeo previo de findByEmail()
+        // puede pasar en ambos requests; el constraint UNIQUE resuelve el empate.
+        if (isDuplicateEmailError(e)) {
+            res.status(409).json({ message: "El email ya está registrado" });
+            return;
+        }
+
         console.error('Error creating user:', e);
         res.status(500).json({
             message: "Internal server error",

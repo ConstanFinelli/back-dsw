@@ -15,7 +15,7 @@ export class User {
   @Property()
   surname!: string;
 
-  @Property()
+  @Property({ unique: true })
   email!: string;
 
   @Property({ nullable: true }) // Hacer phoneNumber nullable

@@ -23,6 +23,7 @@ import { initReminderJob } from './jobs/reminderJob.js';
 import { initReservationExpiryJob } from './jobs/reservationExpiryJob.js';
 import { initReservationReadyToPayJob } from './jobs/reservationReadyToPayJob.js';
 import { initPaymentPendingExpiryJob } from './jobs/paymentPendingExpiryJob.js';
+import { initCouponExpiryJob } from './jobs/couponExpiryJob.js';
 
 const app = express();
 
@@ -111,6 +112,7 @@ async function start() {
       initReservationExpiryJob();
       initReservationReadyToPayJob();
       initPaymentPendingExpiryJob();
+      initCouponExpiryJob();
     });
 
   } catch (error) {
