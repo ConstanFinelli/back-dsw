@@ -420,9 +420,12 @@ async function add(req: Request, res: Response) {
         return;
       }
 
-      const discount = validacion.userCoupon?.coupon?.discount;
+      // Usar el descuento congelado al momento de asignar, no el actual del cupón.
+      // Esto garantiza que ediciones posteriores del template de bienvenida
+      // no afecten cupones ya entregados.
+      const discount = validacion.userCoupon?.discountAtAssignment;
       if (discount === undefined) {
-        throw new Error('Cupón sin descuento');
+        throw new Error('Cupón sin descuento congelado al asignar');
       }
 
       discountPercent = Number(discount);
