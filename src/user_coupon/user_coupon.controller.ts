@@ -3,6 +3,7 @@ import { UserCouponRepository } from "./user_coupon.repository.js";
 import { Roles } from '../constants/roles.js';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
 import { couponService } from '../coupon/coupon.service.js';
+import { startOfDateOnlyDay } from '../shared/utils/dateUtils.js';
 
 const repository = new UserCouponRepository();
 
@@ -80,6 +81,82 @@ const findByUser: RequestHandler = async (req, res) => {
 }
 
 /**
+ * Asigna un cupón EXISTENTE a un usuario (solo admin).
+ * Body: { userId: number, couponId: number }
+ *
+ * Validaciones:
+ *  - userId/couponId presentes y numéricos (400)
+ *  - usuario existente (404)
+ *  - cupón existente (404)
+ *  - cupón en estado 'activo' (400)
+ *  - cupón no vencido (400)
+ *  - sin asignación previa del mismo cupón al mismo usuario (409)
+ */
+const assignExisting: RequestHandler = async (req, res) => {
+    try {
+        const userId = Number(req.body?.userId);
+        const couponId = Number(req.body?.couponId);
+
+        if (
+            !Number.isInteger(userId) || userId <= 0 ||
+            !Number.isInteger(couponId) || couponId <= 0
+        ) {
+            res.status(400).json({ error: 'Debe indicar userId y couponId válidos' });
+            return;
+        }
+
+        const user = await repository.findUser(userId);
+        if (!user) {
+            res.status(404).json({ error: `Usuario ${userId} no encontrado` });
+            return;
+        }
+
+        const coupon = await repository.findCoupon(couponId);
+        if (!coupon) {
+            res.status(404).json({ error: `Cupón ${couponId} no encontrado` });
+            return;
+        }
+
+        // Solo se asignan cupones en estado 'activo'. Mismo criterio que
+        // couponService.validar() para el cupón subyacente.
+        if (coupon.status !== 'activo') {
+            res.status(400).json({
+                error: `El cupón ${couponId} no está activo (estado: ${coupon.status})`
+            });
+            return;
+        }
+
+        // Vigencia: mismo criterio que couponService.validar(): el cupón es
+        // válido durante todo el día de vencimiento inclusive. `expiringDate` es
+        // date-only persistido a las 00:00Z, así que el umbral es la medianoche
+        // UTC del día local actual: solo está vencido si su día calendario ya pasó.
+        const expiringDate = new Date(coupon.expiringDate);
+
+        if (Number.isNaN(expiringDate.getTime()) || expiringDate < startOfDateOnlyDay(new Date())) {
+            res.status(400).json({ error: `El cupón ${couponId} está expirado` });
+            return;
+        }
+
+        const existing = await repository.findByUserAndCoupon(userId, couponId);
+        if (existing) {
+            res.status(409).json({
+                error: `El usuario ${userId} ya tiene asignado el cupón ${couponId}`
+            });
+            return;
+        }
+
+        const userCoupon = await couponService.asignar(userId, couponId);
+        const populated = userCoupon.id
+            ? await repository.findOne(userCoupon.id)
+            : null;
+
+        res.status(201).send({ data: populated ?? userCoupon });
+    } catch (e: any) {
+        res.status(500).send({ error: e?.message || 'Internal error' });
+    }
+}
+
+/**
  * Actualiza el estado de un cupón asignado (solo admin).
  * Delega en el state machine de CouponService.
  */
@@ -140,6 +217,7 @@ export {
     findAll, 
     findOne, 
     findByUser, 
+    assignExisting,
     updateStatus, 
     remove, 
     sanitizeStatusInput 

@@ -3,9 +3,13 @@ import orm from '../shared/db/orm.js';
 import { Coupon } from '../coupon/coupon.entities.js';
 import { UserCoupon } from '../user_coupon/user_coupon.entities.js';
 import { USER_COUPON_STATUS } from '../coupon/couponStateMachine.js';
+import { startOfDateOnlyDay } from '../shared/utils/dateUtils.js';
 
 /**
  * Marca como 'expirado' los cupones de bienvenida cuyo expiringDate haya vencido.
+ * Un cupón es válido durante todo el día de vencimiento inclusive, por lo que
+ * expira al día siguiente: el umbral es la medianoche UTC del día local actual
+ * (startOfDateOnlyDay), coherente con los valores date-only persistidos a 00:00Z.
  * También expira las instancias activas de usuarios (UserCoupon) vinculadas a esos templates.
  * 
  * El job es idempotente: ejecutarlo múltiples veces no causa problemas, ya que
@@ -17,10 +21,11 @@ import { USER_COUPON_STATUS } from '../coupon/couponStateMachine.js';
 export async function expireWelcomeCoupons(now: Date = new Date()): Promise<number> {
   const em = orm.em.fork();
 
-  // Buscar templates de cupones activos cuya fecha de expiración ya pasó
+  // Buscar templates de cupones activos cuya fecha de expiración ya pasó.
+  // Expira al día siguiente del vencimiento: `expiringDate < startOfDateOnlyDay(now)`.
   const expiredTemplates = await em.find(Coupon, {
     status: 'activo',
-    expiringDate: { $lte: now },
+    expiringDate: { $lt: startOfDateOnlyDay(now) },
     isTemplate: true,
     isWelcome: true,
   });

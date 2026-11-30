@@ -1,6 +1,7 @@
 import orm from '../shared/db/orm.js';
 import { EntityManager, LockMode, RequiredEntityData } from '@mikro-orm/core';
 import { Coupon } from './coupon.entities.js';
+import { startOfDateOnlyDay } from '../shared/utils/dateUtils.js';
 
 export class CouponRepository {
   private em = orm.em;
@@ -40,13 +41,11 @@ export class CouponRepository {
     return coupon;
   }
 
-  // Helper de vigencia: fin del día (23:59:59.999) de la fecha dada.
-  // Es el MISMO criterio que usa validar() (expiringDate >= endOfDay(now)).
-  private endOfDay(date: Date): Date {
-    const d = new Date(date);
-    d.setHours(23, 59, 59, 999);
-    return d;
-  }
+  // Criterio de vigencia: el cupón es válido durante todo el día de vencimiento
+  // inclusive. `expiringDate` es un valor date-only persistido como el día
+  // elegido a las 00:00Z, así que el umbral es la medianoche UTC del día local
+  // actual (startOfDateOnlyDay), no la medianoche local. Mismo criterio que
+  // validar().
 
   async findByWelcome(em?: EntityManager): Promise<Coupon | null> {
     const emToUse = em || this.em;
@@ -54,7 +53,7 @@ export class CouponRepository {
       isWelcome: true,
       isTemplate: true,
       status: 'activo',
-      expiringDate: { $gte: this.endOfDay(new Date()) },
+      expiringDate: { $gte: startOfDateOnlyDay(new Date()) },
     });
   }
 
@@ -73,7 +72,7 @@ export class CouponRepository {
         isWelcome: true,
         isTemplate: true,
         status: { $in: ['activo', 'active'] },
-        expiringDate: { $gte: this.endOfDay(new Date()) },
+        expiringDate: { $gte: startOfDateOnlyDay(new Date()) },
       },
       { lockMode: LockMode.NONE }
     );
@@ -91,6 +90,8 @@ export class CouponRepository {
    * Busca el template de bienvenida activo con lock pesimista.
    * Garantiza atomicidad en la verificación del patrón singleton.
    * Debe usarse dentro de una transacción.
+   * Usa el mismo criterio de vigencia que findByWelcome(): válido durante todo
+   * el día de vencimiento inclusive.
    */
   async findActiveWelcomeTemplateLocked(em: EntityManager): Promise<Coupon | null> {
     return em.findOne(
@@ -99,7 +100,7 @@ export class CouponRepository {
         isWelcome: true,
         isTemplate: true,
         status: 'activo',
-        expiringDate: { $gte: this.endOfDay(new Date()) },
+        expiringDate: { $gte: startOfDateOnlyDay(new Date()) },
       },
       {
         lockMode: LockMode.PESSIMISTIC_WRITE,

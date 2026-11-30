@@ -7,6 +7,7 @@ import { couponRepository } from './coupon.repository.js';
 import { userCouponRepository } from '../user_coupon/user_coupon.repository.js';
 import { User } from '../user/user.entities.js';
 import { Reservation } from '../reservation/reservation.entities.js';
+import { startOfDateOnlyDay } from '../shared/utils/dateUtils.js';
 
 export class WelcomeCouponConflictError extends Error {
   constructor(
@@ -94,6 +95,23 @@ export class CouponService {
         { id },
         { lockMode: LockMode.PESSIMISTIC_WRITE }
       );
+
+      // Restricción: la fecha de expiración solo puede extenderse, nunca acortarse.
+      // Se compara por día calendario en UTC (ignora hora y zona horaria): los
+      // valores se persisten como timestamptz y la UI envía 'YYYY-MM-DD', que se
+      // parsea a 00:00 UTC.
+      if (data.expiringDate) {
+        const dayOf = (value: Date | string): number => {
+          const date = value instanceof Date ? value : new Date(value);
+          return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+        };
+
+        if (dayOf(data.expiringDate) < dayOf(coupon.expiringDate)) {
+          throw new Error(
+            'No se puede acortar la fecha de expiración. Solo se permite extender.'
+          );
+        }
+      }
 
       // Si se marca como cupón de bienvenida, validar singleton con lock.
       // Se ignora el propio cupón (un template vigente puede seguir siéndolo).
@@ -225,10 +243,11 @@ export class CouponService {
       return { valido: false, motivo: 'El cupón subyacente no está activo' };
     }
 
-    // Verificar vigencia: expiringDate >= endOfDay(now)
-    const endOfToday = new Date();
-    endOfToday.setHours(23, 59, 59, 999);
-    if (new Date(coupon.expiringDate) < endOfToday) {
+    // Verificar vigencia: el cupón es válido durante todo el día de vencimiento
+    // inclusive. `expiringDate` es date-only persistido a las 00:00Z, así que el
+    // umbral es la medianoche UTC del día local actual: solo está vencido si su
+    // día calendario es anterior a hoy.
+    if (new Date(coupon.expiringDate) < startOfDateOnlyDay(new Date())) {
       return { valido: false, motivo: 'Cupón expirado' };
     }
 

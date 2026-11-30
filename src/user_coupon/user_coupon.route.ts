@@ -3,6 +3,7 @@ import {
     findAll, 
     findOne, 
     findByUser, 
+    assignExisting,
     updateStatus, 
     remove 
 } from './user_coupon.controller.js';
@@ -19,6 +20,9 @@ userCouponRouter.get('/getOne/:id', authenticateWithCategories([Roles.ADMIN, Rol
 
 // Obtener todos los cupones de un usuario específico (usuario autenticado o admin)
 userCouponRouter.get('/user/:userId', authenticateWithCategories([Roles.ADMIN, Roles.USER, Roles.OWNER]), findByUser);
+
+// Asignar un cupón existente a un usuario (solo admin)
+userCouponRouter.post('/assign', authenticateWithCategories([Roles.ADMIN]), assignExisting);
 
 // Actualizar el estado de un cupón asignado (solo admin)
 userCouponRouter.patch('/updateStatus/:id', authenticateWithCategories([Roles.ADMIN]), updateStatus);

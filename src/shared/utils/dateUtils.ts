@@ -26,3 +26,30 @@ function toDateOnly(value: Date | string): string {
 export function parseArgentinaDate(value: Date | string): Date {
   return new Date(`${toDateOnly(value)}T00:00:00-03:00`);
 }
+
+/**
+ * Retorna el inicio del día (00:00:00.000) en hora local para la fecha dada.
+ * Asume process.env.TZ configurado (America/Argentina/Buenos_Aires).
+ */
+export function startOfDay(date: Date): Date {
+  const d = new Date(date);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+/**
+ * Umbral de comparación para valores **date-only** almacenados en `timestamptz`
+ * (por ejemplo `Coupon.expiringDate`, que se persiste como el día elegido a las
+ * `00:00:00.000Z`: `new Date('YYYY-MM-DD')`).
+ *
+ * Devuelve la medianoche UTC del día calendario **local** de `date`. Es el
+ * umbral que permite comparar por día completo sin corrimiento de zona: un
+ * valor `>= startOfDateOnlyDay(now)` corresponde a hoy o a una fecha futura, y
+ * `< startOfDateOnlyDay(now)` a una fecha ya pasada. Funciona tanto para
+ * valores guardados a medianoche UTC como a medianoche local (03:00Z en
+ * America/Argentina/Buenos_Aires).
+ */
+export function startOfDateOnlyDay(date: Date): Date {
+  const local = startOfDay(date);
+  return new Date(Date.UTC(local.getFullYear(), local.getMonth(), local.getDate()));
+}

@@ -39,6 +39,34 @@ export class UserCouponRepository {
     }
 
     /**
+     * Busca la asignación de un cupón concreto a un usuario concreto.
+     * Sirve para impedir duplicados (mismo userId + couponId) antes del insert.
+     */
+    public async findByUserAndCoupon(userId: number, couponId: number, em?: EntityManager): Promise<UserCoupon | null> {
+        const emToUse = em || this.em;
+        const userCoupon = await emToUse.findOne(UserCoupon, { user: userId, coupon: couponId });
+        return (userCoupon ?? null) as UserCoupon | null;
+    }
+
+    /**
+     * Obtiene un usuario por ID sin lanzar excepción si no existe.
+     */
+    public async findUser(userId: number, em?: EntityManager): Promise<User | null> {
+        const emToUse = em || this.em;
+        const user = await emToUse.findOne(User, { id: userId });
+        return (user ?? null) as User | null;
+    }
+
+    /**
+     * Obtiene un cupón por ID sin lanzar excepción si no existe.
+     */
+    public async findCoupon(couponId: number, em?: EntityManager): Promise<Coupon | null> {
+        const emToUse = em || this.em;
+        const coupon = await emToUse.findOne(Coupon, { id: couponId });
+        return (coupon ?? null) as Coupon | null;
+    }
+
+    /**
      * Verifica si un cupón pertenece a un usuario específico
      */
     public async belongsToUser(userCouponId: number, userId: number, em?: EntityManager): Promise<boolean> {
