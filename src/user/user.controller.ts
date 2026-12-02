@@ -12,6 +12,8 @@ import { normalizeEmail } from "../shared/utils/emailNormalizer.js";
 import { couponService } from "../coupon/coupon.service.js";
 import { mailService } from "../services/mailService.js";
 import type { Coupon } from "../coupon/coupon.entities.js";
+import { AuthenticatedRequest } from "../middlewares/auth.middleware.js";
+import { Roles } from "../constants/roles.js";
 
 const userRepository = new UserRepository();
 const categoryRepository = new CategoryRepository();
@@ -28,6 +30,26 @@ function isDuplicateEmailError(e: unknown): boolean {
     const err = e as UniqueConstraintViolationException & { constraint?: string; detail?: string };
     if (err.constraint) return err.constraint === 'user_email_unique';
     return /user_email_unique/i.test(err.detail ?? err.message ?? '');
+}
+
+/**
+ * Respuesta pública de un usuario: datos personales y categoría, sin password.
+ */
+function serializeUser(user: User) {
+    return {
+        id: user.id,
+        name: user.name,
+        surname: user.surname,
+        email: user.email,
+        phoneNumber: user.phoneNumber,
+        category: user.category ? {
+            id: user.category.id,
+            description: user.category.description,
+            usertype: user.category.usertype,
+        } : undefined,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt,
+    };
 }
 
 export const UserSchema:Schema = {
@@ -141,6 +163,46 @@ export const UserUpdateSchema: Schema = {
     },
     phoneNumber: UserSchema.phoneNumber,
 };
+// Edición del propio perfil: solo datos personales, nunca categoría ni contraseña.
+export const UserSelfUpdateSchema: Schema = {
+    name: { optional: true, isString: true, notEmpty: true, errorMessage: 'Name must be a non-empty string' },
+    surname: { optional: true, isString: true, notEmpty: true, errorMessage: 'Surname must be a non-empty string' },
+    email: {
+        optional: true,
+        isEmail: true,
+        customSanitizer: {
+            options: (value: string) => normalizeEmail(value)
+        },
+        errorMessage: 'Email must be valid',
+        custom: {
+            options: async (value: string, { req }: any) => {
+                const user = await userRepository.findByEmail(value);
+                const currentUserId = Number(req.user?.id);
+                if (user && Number(user.id) !== currentUserId) {
+                    throw new Error('Email already in use');
+                }
+                return true;
+            }
+        }
+    },
+    phoneNumber: UserSchema.phoneNumber,
+};
+export const ChangePasswordSchema: Schema = {
+    currentPassword: {
+        isString: true,
+        notEmpty: true,
+        errorMessage: 'Current password is required and must be a string'
+    },
+    newPassword: {
+        isString: true,
+        notEmpty: true,
+        isLength: {
+            options: { min: 6 },
+            errorMessage: 'New password must be at least 6 characters long'
+        },
+        errorMessage: 'New password is required and must be a string'
+    },
+};
 async function findAll(req: Request, res: Response): Promise<void> {
     try {
         const users = await userRepository.findAll();
@@ -200,6 +262,16 @@ async function add(req:Request, res: Response): Promise<void> {
         const hashedPassword = await bcrypt.hash(user.password, saltRounds);
         
         user.password = hashedPassword;
+
+        // Seguridad: la categoría enviada en el body se ignora por completo.
+        // Todo usuario creado desde este endpoint es de categoría 'user'.
+        const defaultCategory = await categoryRepository.findByUsertype(Roles.USER);
+        if (!defaultCategory) {
+            res.status(500).json({ message: "Default category 'user' not found" });
+            return;
+        }
+        user.category = defaultCategory;
+        delete user.categoryId;
 
         const newUser = await userRepository.add(user);
         const userResponse = { ...newUser, password: undefined }; // Excluir la contraseña del response
@@ -270,6 +342,95 @@ async function hasBusiness(req: Request, res: Response): Promise<void>{
     }else{
         res.status(404).send({error:'User not found'})
         return
+    }
+}
+
+async function getMe(req: Request, res: Response): Promise<void> {
+    try {
+        const userId = (req as AuthenticatedRequest).user?.id;
+        if (!userId) {
+            res.status(401).json({ message: "Unauthorized" });
+            return;
+        }
+
+        // findOneWithPassword evita findOneOrFail y garantiza la categoría poblada;
+        // serializeUser excluye el hash de la respuesta.
+        const user = await userRepository.findOneWithPassword(Number(userId));
+        if (!user) {
+            res.status(404).json({ message: "User not found" });
+            return;
+        }
+
+        res.json({ data: serializeUser(user) });
+    } catch (e) {
+        console.error('Error getting current user:', e);
+        res.status(500).json({ message: "Internal server error" });
+    }
+}
+
+async function updateMe(req: Request, res: Response): Promise<void> {
+    try {
+        const userId = Number((req as AuthenticatedRequest).user?.id);
+        if (isNaN(userId) || userId <= 0) {
+            res.status(401).json({ message: "Unauthorized" });
+            return;
+        }
+
+        // El middleware de validación ya limitó los campos a name, surname, email y phoneNumber.
+        const input = req.body.sanitizedInput || {};
+        input.id = userId;
+
+        const result = await userRepository.update(input);
+        if (!result) {
+            res.status(404).json({ message: "User not found" });
+            return;
+        }
+
+        res.send({
+            message: "User updated successfully",
+            data: serializeUser(result),
+        });
+    } catch (e) {
+        console.error('Error updating current user:', e);
+        res.status(500).send({ message: "Internal server error" });
+    }
+}
+
+async function changePassword(req: Request, res: Response): Promise<void> {
+    try {
+        const userId = Number((req as AuthenticatedRequest).user?.id);
+        if (isNaN(userId) || userId <= 0) {
+            res.status(401).json({ message: "Unauthorized" });
+            return;
+        }
+
+        const { currentPassword, newPassword } = req.body.sanitizedInput || {};
+
+        if (typeof newPassword !== 'string' || newPassword.length < 6) {
+            res.status(400).json({ message: "La nueva contraseña debe tener al menos 6 caracteres" });
+            return;
+        }
+
+        const user = await userRepository.findOneWithPassword(userId);
+        if (!user) {
+            res.status(404).json({ message: "User not found" });
+            return;
+        }
+
+        const passwordOk = await bcrypt.compare(currentPassword, user.password);
+        if (!passwordOk) {
+            res.status(401).json({ message: "Contraseña actual incorrecta" });
+            return;
+        }
+
+        const saltRounds = 10;
+        const hashedPassword = await bcrypt.hash(newPassword, saltRounds);
+        await userRepository.updatePassword(userId, hashedPassword);
+
+        res.status(200).json({ message: "Contraseña actualizada" });
+    } catch (e) {
+        console.error('Error changing password:', e);
+        res.status(500).json({ message: "Internal server error" });
     }
 }
 
@@ -346,4 +507,4 @@ async function register(req:Request, res:Response){ // sin middleware
         });
     }
 }
-export { findAll, findOne, deleteUser, update, add, hasBusiness, register };
+export { findAll, findOne, deleteUser, update, add, hasBusiness, register, getMe, updateMe, changePassword };

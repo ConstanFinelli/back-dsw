@@ -31,6 +31,24 @@ export class UserRepository {
         return user as User;
     }
 
+    /**
+     * Devuelve el usuario incluyendo el hash de la contraseña.
+     * Uso exclusivo para verificación de credenciales (change-password).
+     */
+    public async findOneWithPassword(id: number): Promise<User | undefined> {
+        const user = await em.findOne(User, { id }, { populate: ['category'] });
+        return (user as User) ?? undefined;
+    }
+
+    public async updatePassword(id: number, password: string): Promise<void> {
+        const user = await this.findOneWithPassword(id);
+        if (!user) {
+            throw new Error('User not found');
+        }
+        user.password = password;
+        await em.flush();
+    }
+
     public async add(user: User): Promise<User | undefined> {
         const userCreated = await em.create(User, user);
         await em.flush();

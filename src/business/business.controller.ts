@@ -7,6 +7,7 @@ import { Locality } from "../locality/locality.entities.js";
 import { UserRepository } from "../user/user.repository.js";
 import { CategoryRepository } from "../category/category.repository.js";
 import { Roles } from '../constants/roles.js';
+import { validateSchedule } from '../shared/utils/validateSchedule.js';
 
 
 const businessRepository = new BusinessRepository();
@@ -244,77 +245,12 @@ async function activate(req: Request, res: Response) {
     }
 }
 
-const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+export const validateScheduleMiddleware = (req: Request, res: Response, next: NextFunction) => {
+    const result = validateSchedule(req.body?.schedule);
 
-// 1=Lunes ... 7=Domingo (mismo mapeo que el frontend)
-const DAY_NAMES: Record<number, string> = {
-    1: 'Monday',
-    2: 'Tuesday',
-    3: 'Wednesday',
-    4: 'Thursday',
-    5: 'Friday',
-    6: 'Saturday',
-    7: 'Sunday',
-};
-
-const dayLabel = (day: number): string =>
-    `Day ${day} (${DAY_NAMES[day] ?? 'unknown'})`;
-
-export const validateSchedule = (req: Request, res: Response, next: NextFunction) => {
-    const { schedule } = req.body;
-
-    if (!schedule || !Array.isArray(schedule)) {
-        res.status(400).json({ message: 'Schedule must be an array' });
+    if (!result.valid) {
+        res.status(400).json({ message: result.message });
         return;
-    }
-
-    if (schedule.length !== 7) {
-        res.status(400).json({ message: `Schedule must have exactly 7 days (received ${schedule.length})` });
-        return;
-    }
-
-    const days = new Set<number>();
-    for (const item of schedule) {
-        if (!Number.isInteger(item.day) || item.day < 1 || item.day > 7) {
-            res.status(400).json({ message: `Invalid day value: ${item.day}. Day must be an integer between 1 and 7` });
-            return;
-        }
-
-        if (days.has(item.day)) {
-            res.status(400).json({ message: `Duplicate day: ${dayLabel(item.day)}` });
-            return;
-        }
-        days.add(item.day);
-
-        const openIsNull = item.open === null || item.open === undefined;
-        const closeIsNull = item.close === null || item.close === undefined;
-        const isOpen = !openIsNull && !closeIsNull;
-        const isClosed = openIsNull && closeIsNull;
-
-        if (!isOpen && !isClosed) {
-            const missing = openIsNull ? 'close' : 'open';
-            res.status(400).json({
-                message: `${dayLabel(item.day)}: if ${missing === 'close' ? 'open is null' : 'close is null'}, ${missing} must also be null`
-            });
-            return;
-        }
-
-        if (isOpen) {
-            if (typeof item.open !== 'string' || !TIME_REGEX.test(item.open)) {
-                res.status(400).json({ message: `${dayLabel(item.day)}: invalid open time "${item.open}" (expected HH:MM)` });
-                return;
-            }
-            if (typeof item.close !== 'string' || !TIME_REGEX.test(item.close)) {
-                res.status(400).json({ message: `${dayLabel(item.day)}: invalid close time "${item.close}" (expected HH:MM)` });
-                return;
-            }
-            if (item.open === item.close) {
-                res.status(400).json({
-                    message: `${dayLabel(item.day)}: open and close times must be different (got ${item.open})`
-                });
-                return;
-            }
-        }
     }
 
     next();
