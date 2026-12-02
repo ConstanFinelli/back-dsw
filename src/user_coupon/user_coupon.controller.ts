@@ -4,6 +4,7 @@ import { Roles } from '../constants/roles.js';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
 import { couponService } from '../coupon/coupon.service.js';
 import { startOfDateOnlyDay } from '../shared/utils/dateUtils.js';
+import { serializeUserCoupon } from '../coupon/coupon.serializer.js';
 
 const repository = new UserCouponRepository();
 
@@ -13,7 +14,7 @@ const repository = new UserCouponRepository();
 const findAll: RequestHandler = async (req, res) => {
     try {
         const userCoupons = await repository.findAll();
-        res.status(200).send({ data: userCoupons });
+        res.status(200).send({ data: (userCoupons ?? []).map(serializeUserCoupon) });
     } catch (e) {
         res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
     }
@@ -47,7 +48,7 @@ const findOne: RequestHandler = async (req, res) => {
             return;
         }
 
-        res.status(200).send({ data: userCoupon });
+        res.status(200).send({ data: serializeUserCoupon(userCoupon) });
     } catch (e: any) {
         res.status(500).send({ error: e?.message || 'Internal error' });
     }
@@ -74,7 +75,7 @@ const findByUser: RequestHandler = async (req, res) => {
 
         const userCoupons = await repository.findByUserId(userId);
         // Siempre 200 devolviendo [] si no hay resultados
-        res.status(200).send({ data: userCoupons ?? [] });
+        res.status(200).send({ data: (userCoupons ?? []).map(serializeUserCoupon) });
     } catch (e: any) {
         res.status(500).send({ error: e?.message || 'Internal error' });
     }
@@ -150,7 +151,7 @@ const assignExisting: RequestHandler = async (req, res) => {
             ? await repository.findOne(userCoupon.id)
             : null;
 
-        res.status(201).send({ data: populated ?? userCoupon });
+        res.status(201).send({ data: serializeUserCoupon(populated ?? userCoupon) });
     } catch (e: any) {
         res.status(500).send({ error: e?.message || 'Internal error' });
     }
@@ -188,8 +189,19 @@ const updateStatus: RequestHandler = async (req, res) => {
 const remove: RequestHandler = async (req, res) => {
     try {
         const id = Number.parseInt(req.params.id);
-        const userCoupon = await repository.remove(id);
-    res.status(200).send({ message: "Asignación eliminada exitosamente", data: userCoupon });
+
+        // Cargar con `coupon`/`user` populados ANTES de borrar: tras el
+        // `remove()` la entidad ya no resuelve sus relaciones, así que se
+        // serializa una instantánea para la respuesta.
+        const userCoupon = await repository.findOne(id);
+        if (!userCoupon) {
+            res.status(404).send({ message: `UserCoupon ${id} not found` });
+            return;
+        }
+        const serialized = serializeUserCoupon(userCoupon);
+
+        await repository.remove(id);
+        res.status(200).send({ message: "Asignación eliminada exitosamente", data: serialized });
     return;
     } catch (e: any) {
         res.status(400).send({ error: e.message });

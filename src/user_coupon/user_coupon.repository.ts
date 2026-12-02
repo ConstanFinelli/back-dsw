@@ -105,9 +105,14 @@ export class UserCouponRepository {
      */
     public async remove(id: number, em?: EntityManager): Promise<UserCoupon> {
         const emToUse = em || this.em;
-        const userCoupon = await emToUse.getReference(UserCoupon, id);
+        // Cargar con relaciones antes de borrar: el controller serializa el
+        // cupón anidado en la respuesta, y tras remove() la entidad ya no
+        // puede resolver sus relaciones de forma confiable.
+        const userCoupon = await emToUse.findOneOrFail(UserCoupon, { id }, {
+            populate: ['coupon', 'user'],
+        });
         await emToUse.removeAndFlush(userCoupon);
-        return userCoupon as UserCoupon;
+        return userCoupon;
     }
 }
 

@@ -17,17 +17,19 @@ if (!clientUrl && !dbName) {
   throw new Error('No database specified. Please set DB_CLIENT_URL or DB_NAME in your environment.');
 }
 
-// El timezone lo fija `src/config/env.ts` (primer import de app.ts) y se aplica
-// acá al pool de PostgreSQL. Es obligatorio porque pg ignora silenciosamente
-// la opción driverOptions.timezone (a diferencia de mysql2).
-const timezone = process.env.TZ || 'America/Argentina/Buenos_Aires';
+// La conexión de PostgreSQL trabaja siempre en UTC. El literal debe coincidir con
+// `process.env.TZ = 'UTC'` fijado en `src/config/env.ts` (primer import de app.ts);
+// si divergen, Node y la base evaluarían los mismos instantes en zonas distintas.
+// Es obligatorio aplicar el SET acá porque pg ignora silenciosamente la opción
+// driverOptions.timezone (a diferencia de mysql2).
+const DB_TIMEZONE = 'UTC';
 
 // MikroORM 6 no expone `onConnect` (es API de v7). El hook equivalente soportado
 // por knex es `pool.afterCreate`, que corre en cada conexión nueva. Se ejecuta un
 // SET en lugar de mandar startup params (`-c timezone=...`), que PgBouncer rechaza.
 const pool: Options['pool'] = {
   afterCreate: (conn: any, done: (err: Error | null, conn: any) => void) => {
-    conn.query(`SET timezone = '${timezone.replace(/'/g, "''")}'`, (err: Error | null) => done(err, conn));
+    conn.query(`SET timezone = '${DB_TIMEZONE}'`, (err: Error | null) => done(err, conn));
   },
 };
 

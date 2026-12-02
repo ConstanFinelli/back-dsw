@@ -2,7 +2,7 @@ import cron from 'node-cron';
 import orm from '../shared/db/orm.js';
 import { Reservation } from '../reservation/reservation.entities.js';
 import { mailService } from '../services/mailService.js';
-import { parseArgentinaDate } from '../shared/utils/dateUtils.js';
+import { startOfDateOnlyDay, businessWallClockToInstant } from '../shared/utils/dateUtils.js';
 
 /**
  * Función principal que busca reservas próximas a 24 horas y envía los recordatorios.
@@ -19,13 +19,14 @@ export async function checkAndSendReminders(): Promise<{ processed: number; sent
 
   try {
     // Definimos rango de búsqueda en base a la fecha de hoy y pasado mañana
-    // para abarcar cualquier reserva que caiga en la ventana de las próximas 24 horas
-    const today = new Date(now);
-    today.setHours(0, 0, 0, 0);
+    // para abarcar cualquier reserva que caiga en la ventana de las próximas 24 horas.
+    // `today` es la medianoche UTC del día calendario de negocio (BUSINESS_TZ),
+    // independiente del `TZ` del proceso.
+    const today = startOfDateOnlyDay(now);
 
-    const dayAfterTomorrow = new Date(now);
-    dayAfterTomorrow.setDate(dayAfterTomorrow.getDate() + 2);
-    dayAfterTomorrow.setHours(23, 59, 59, 999);
+    // Derivado de `today` (no de `now`) para mantener el calendario de negocio.
+    const dayAfterTomorrow = new Date(today);
+    dayAfterTomorrow.setUTCDate(dayAfterTomorrow.getUTCDate() + 2);
 
     // Buscar reservas activas que aún no hayan sido notificadas
     const pendingReservations = await em.find(
@@ -53,10 +54,13 @@ export async function checkAndSendReminders(): Promise<{ processed: number; sent
           continue;
         }
 
-        // Construir la fecha y hora completa del turno
-        const [hours, minutes] = reservation.ReservationTime.split(':').map(Number);
-        const matchDateTime = parseArgentinaDate(reservation.ReservationDate);
-        matchDateTime.setHours(hours, minutes, 0, 0);
+        // Construir la fecha y hora completa del turno.
+        // `ReservationDate` es date-only (`YYYY-MM-DD`) hidratado como string por
+        // MikroORM; el turno se interpreta como hora de pared de Argentina.
+        const matchDateTime = businessWallClockToInstant(
+          String(reservation.ReservationDate),
+          reservation.ReservationTime
+        );
 
         const msUntilMatch = matchDateTime.getTime() - now.getTime();
         const hoursUntilMatch = msUntilMatch / (1000 * 60 * 60);

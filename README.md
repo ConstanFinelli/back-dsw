@@ -27,7 +27,11 @@ Usá el archivo [.env.example](./.env.example) como plantilla: copialo a `.env` 
 
 ```env
 # Timezone
-TZ=America/Argentina/Buenos_Aires
+# Zona del proceso Node: siempre UTC (instantes/turnos se persisten y operan en UTC).
+TZ=UTC
+# Zona del negocio para cálculos de fecha calendario. Obligatoria: el arranque
+# falla si no está definida.
+BUSINESS_TZ=America/Argentina/Buenos_Aires
 
 # Database (PostgreSQL) — ver sección "Base de Datos" para los presets
 DB_CLIENT_URL=postgresql://dsw-user-back:backdsw-backend@localhost:5432/backdsw
@@ -50,6 +54,8 @@ SMTP_USER=tu_usuario_smtp
 SMTP_PASS=tu_password_smtp
 MAIL_FROM=no-reply@example.com
 ```
+
+> **Zona horaria:** `TZ` debe ser `UTC`; el backend persiste y opera los instantes (turnos, recordatorios) en UTC. `BUSINESS_TZ` define la zona del negocio que se usa para cálculos de fecha calendario (por ejemplo, qué día es "hoy" o cuándo vence un cupón) y es obligatoria: si falta, el arranque falla con un error explícito.
 
 4. **Compilar TypeScript**
 ```bash
@@ -234,7 +240,7 @@ services:
       POSTGRES_DB: backdsw
       POSTGRES_USER: dsw-user-back
       POSTGRES_PASSWORD: backdsw-backend
-      TZ: ${TZ:-America/Argentina/Buenos_Aires}
+      TZ: UTC
     ports:
       - "5432:5432"
     volumes:

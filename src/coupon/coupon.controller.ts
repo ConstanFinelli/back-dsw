@@ -5,11 +5,28 @@ import { checkSchema, Schema, validationResult } from "express-validator";
 import { NotFoundError } from "@mikro-orm/core";
 import { UserRepository } from "../user/user.repository.js";
 import { couponService, WelcomeCouponConflictError } from "./coupon.service.js";
+import { serializeCoupon, serializeUserCoupon } from "./coupon.serializer.js";
+import { parseDateOnlyInput, startOfDateOnlyDay } from "../shared/utils/dateUtils.js";
 
 const repository = new CouponRepository()
 const userRepository = new UserRepository()
 
 const STATUS_VALUES = ['expirado', 'activo', 'inactivo'];
+
+/**
+ * Valida que `expiringDate` (YYYY-MM-DD) sea hoy o una fecha futura, comparando
+ * días calendario de negocio (Argentina) en UTC. Lanza el error de validación
+ * de express-validator si la fecha ya pasó.
+ */
+function assertFutureExpiringDate(value: unknown): true {
+    const expiringDateObj = parseDateOnlyInput(String(value));
+    const todayStart = startOfDateOnlyDay(new Date());
+
+    if (expiringDateObj < todayStart) {
+        throw new Error('expiringDate must be future')
+    }
+    return true
+}
 
 export const CouponSchema:Schema = {
     discount: {
@@ -25,16 +42,7 @@ export const CouponSchema:Schema = {
         errorMessage: 'Must specify an expiring date.',
         isDate: { errorMessage: 'expiringDate must be a valid date.' },
         custom: {
-            options: (value) =>{
-                const date = new Date(value + 'T00:00:00');
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-
-                if(date < today){
-                    throw new Error('expiringDate must be future')
-                }
-                return true
-            }
+            options: (value) => assertFutureExpiringDate(value)
         }
     },
     status: {
@@ -67,14 +75,7 @@ export const CouponUpdateSchema: Schema = {
                     return true
                 }
 
-                const date = new Date(value + 'T00:00:00');
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-
-                if(date < today){
-                    throw new Error('expiringDate must be future')
-                }
-                return true
+                return assertFutureExpiringDate(value)
             }
         }
     },
@@ -99,16 +100,7 @@ const AssignCouponSchema: Schema = {
         errorMessage: 'Must specify an expiring date.',
         isDate: { errorMessage: 'expiringDate must be a valid date.' },
         custom: {
-            options: (value) => {
-                const date = new Date(value + 'T00:00:00');
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-
-                if (date < today) {
-                    throw new Error('expiringDate must be future')
-                }
-                return true
-            }
+            options: (value) => assertFutureExpiringDate(value)
         }
     },
     status: {
@@ -134,7 +126,7 @@ const AssignCouponSchema: Schema = {
 async function findAll(req:Request, res:Response){
     try{
         const coupons = await repository.findAll()
-        res.status(200).send({data:coupons})
+        res.status(200).send({data:coupons.map(serializeCoupon)})
     }
     catch(e){
         res.status(500).send({message: e instanceof Error ? e.message : String(e)})
@@ -144,7 +136,7 @@ async function findAll(req:Request, res:Response){
 async function findOne(req:Request, res:Response){
     try{
         const coupon = await repository.findOne(Number.parseInt(req.params.id))
-        res.status(200).send({data:coupon})
+        res.status(200).send({data:serializeCoupon(coupon)})
     }catch(e){
         res.status(500).send({error: e instanceof Error ? e.message : String(e)})
     }
@@ -153,11 +145,13 @@ async function findOne(req:Request, res:Response){
 async function add(req:Request, res:Response){
     try{
         const isWelcome = req.body.sanitizedInput.isWelcome === true;
+        const { expiringDate, ...rest } = req.body.sanitizedInput;
         const coupon = await couponService.create({
-            ...req.body.sanitizedInput,
+            ...rest,
+            expiringDate: parseDateOnlyInput(expiringDate),
             isWelcome,
         })
-        res.status(201).send({data:coupon})
+        res.status(201).send({data:serializeCoupon(coupon)})
     }catch(e:any){
         if (e instanceof WelcomeCouponConflictError) {
             res.status(409).send({error: e.message})
@@ -181,12 +175,12 @@ async function assign(req:Request, res:Response): Promise<void> {
 
         const userCoupon = await couponService.assignWithCreate(user, {
             discount,
-            expiringDate: new Date(expiringDate + 'T00:00:00'),
+            expiringDate: parseDateOnlyInput(expiringDate),
             status: status ?? 'activo',
             isWelcome: isWelcome ?? false,
         });
 
-        res.status(201).send({ data: userCoupon });
+        res.status(201).send({ data: serializeUserCoupon(userCoupon) });
     }catch(e:any){
         if (e instanceof WelcomeCouponConflictError) {
             res.status(409).send({error: e.message})
@@ -211,8 +205,12 @@ async function remove(req:Request, res:Response){
 
 async function update(req:Request, res:Response){
     try{
-        const coupon = await couponService.update(Number.parseInt(req.params.id), req.body.sanitizedInput)
-        res.status(200).send({ data: coupon })
+        const sanitizedInput = { ...req.body.sanitizedInput };
+        if (sanitizedInput.expiringDate !== undefined) {
+            sanitizedInput.expiringDate = parseDateOnlyInput(sanitizedInput.expiringDate);
+        }
+        const coupon = await couponService.update(Number.parseInt(req.params.id), sanitizedInput)
+        res.status(200).send({ data: serializeCoupon(coupon) })
     }catch(e:any){
         if (e instanceof WelcomeCouponConflictError) {
             res.status(409).send({error: e.message})
@@ -229,7 +227,7 @@ async function getActiveWelcomeCoupon(req:Request, res:Response){
             res.status(404).send({ message: 'No existe un cupón de bienvenida activo' })
             return
         }
-        res.status(200).send({ data: activeWelcome })
+        res.status(200).send({ data: serializeCoupon(activeWelcome) })
     }catch(e:any){
         res.status(500).send({error: e instanceof Error ? e.message : String(e)})
     }

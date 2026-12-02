@@ -3,6 +3,7 @@ import { Reservation } from './reservation.entities.js';
 import orm from '../shared/db/orm.js';
 import { Business } from '../business/business.entities.js';
 import { RELEASED_STATUSES } from './reservationStateMachine.js';
+import { startOfDateOnlyDay } from '../shared/utils/dateUtils.js';
 
 export class ReservationRepository {
   public async findAll(): Promise<Reservation[]> {
@@ -99,8 +100,9 @@ export class ReservationRepository {
 /* obtiene solo fechas y horas ocupadas para validar disponibilidad */
 public async findOccupiedSlotsByPitch(id: number): Promise<{ ReservationDate: Date; ReservationTime: string }[]> {
     const em = orm.em.fork();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0); // Timezone local, consistente con process.env.TZ
+    // Medianoche UTC del día calendario de negocio (Argentina), independiente
+    // de la zona horaria del proceso.
+    const today = startOfDateOnlyDay(new Date());
     
     return await em.find(Reservation, { 
         pitch: { id },

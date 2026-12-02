@@ -1,6 +1,7 @@
 import nodemailer, { Transporter } from 'nodemailer';
+import { BUSINESS_TZ } from '../config/env.js';
 import { Reservation } from '../reservation/reservation.entities.js';
-import { parseArgentinaDate } from '../shared/utils/dateUtils.js';
+import { toDateOnlyString } from '../shared/utils/dateUtils.js';
 import type { User } from '../user/user.entities.js';
 import type { Coupon } from '../coupon/coupon.entities.js';
 
@@ -43,6 +44,26 @@ class MailService {
   /** Normaliza decimales de la BD a un string legible (15.00 → "15"). */
   private formatDecimal(value: number): string {
     return String(value);
+  }
+
+  /**
+   * Formatea una fecha date-only para los emails.
+   *
+   * `toDateOnlyString` devuelve `YYYY-MM-DD` (sin zona). Se construye el
+   * mediodía UTC de ese día para evitar el corrimiento de un día al
+   * renderizarlo en `BUSINESS_TZ`.
+   */
+  private formatDateOnly(
+    value: Date | string,
+    options: Intl.DateTimeFormatOptions = { dateStyle: 'long' }
+  ): string {
+    const dateStr = toDateOnlyString(value);
+    const [year, month, day] = dateStr.split('-').map(Number);
+    const noonUTC = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+    return noonUTC.toLocaleDateString('es-AR', {
+      timeZone: BUSINESS_TZ,
+      ...options,
+    });
   }
 
   private async getTransporter(): Promise<Transporter> {
@@ -89,13 +110,11 @@ class MailService {
     const business = pitch.business;
 
     // Formatear fecha para el usuario
-    const dateObj = parseArgentinaDate(reservation.ReservationDate);
-    const dateFormatted = dateObj.toLocaleDateString('es-AR', {
+    const dateFormatted = this.formatDateOnly(reservation.ReservationDate, {
       weekday: 'long',
       year: 'numeric',
       month: 'long',
       day: 'numeric',
-      timeZone: 'America/Argentina/Buenos_Aires',
     });
 
     const subject = `⚽ Recordatorio: Tu reserva en ${business.businessName} es mañana`;
@@ -185,13 +204,7 @@ Por favor presentate 10 minutos antes.
     const transporter = await this.getTransporter();
 
     // Formatear fecha para el usuario (mismo criterio que el recordatorio)
-    const dateObj = parseArgentinaDate(coupon.expiringDate);
-    const dateFormatted = dateObj.toLocaleDateString('es-AR', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      timeZone: 'America/Argentina/Buenos_Aires',
-    });
+    const dateFormatted = this.formatDateOnly(coupon.expiringDate);
 
     // El descuento es decimal en BD (ej. 15.00): normalizar para mostrar "15" y no "15.00"
     const discountNumber = Number(coupon.discount);
@@ -305,13 +318,7 @@ Este es un mensaje automático de bienvenida.
     const localityName = business.locality?.name;
 
     // Formatear fecha en español (mismo criterio que recordatorio/bienvenida).
-    const dateObj = parseArgentinaDate(reservation.ReservationDate);
-    const dateFormatted = dateObj.toLocaleDateString('es-AR', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      timeZone: 'America/Argentina/Buenos_Aires',
-    });
+    const dateFormatted = this.formatDateOnly(reservation.ReservationDate);
 
     // Montos: la seña pagada es el importe cobrado; el restante sale del total.
     const totalAmount =

@@ -35,10 +35,12 @@ export async function markReservationsReadyToPay(): Promise<number> {
   const hours = getReadyToPayHours();
   const em = orm.em.fork();
 
-  // "YYYY-MM-DD HH:MM:SS" (date + time) interpretado en el timezone de sesión,
-  // que el pool fija a TZ (ver orm.config.ts), igual que NOW().
+  // "YYYY-MM-DD HH:MM:SS" (date + time) son componentes de hora de pared de
+  // Argentina: se interpretan explícitamente en esa zona (AT TIME ZONE) para
+  // obtener el instante UTC y compararlo con now() (timestamptz). NO depender
+  // del timezone de sesión, que el pool fija a UTC.
   const readyWindow = raw(
-    `(reservation_date || ' ' || reservation_time)::timestamp BETWEEN now() AND now() + (? * interval '1 hour')`,
+    `(reservation_date || ' ' || reservation_time)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires' BETWEEN now() AND now() + (? * interval '1 hour')`,
     [hours]
   );
 

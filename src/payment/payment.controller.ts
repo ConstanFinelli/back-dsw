@@ -6,6 +6,7 @@ import { Payment, PaymentStatus, PaymentType } from './payment.entities.js';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
 import { Roles } from '../constants/roles.js';
 import { isFinalStatus, RESERVATION_STATUS } from '../reservation/reservationStateMachine.js';
+import { toDateOnlyString } from '../shared/utils/dateUtils.js';
 import { liberarSiVinculado } from '../reservation/reservation.controller.js';
 import { mailService } from '../services/mailService.js';
 import {
@@ -81,7 +82,7 @@ function serializeReservation(reservation: Reservation) {
   return {
     id: reservation.id,
     status: reservation.status,
-    ReservationDate: reservation.ReservationDate,
+    ReservationDate: toDateOnlyString(reservation.ReservationDate),
     ReservationTime: reservation.ReservationTime,
     pitchId: reservation.pitch?.id ?? null,
     totalAmount:

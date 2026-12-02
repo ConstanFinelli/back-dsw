@@ -18,6 +18,15 @@ import { couponService } from '../coupon/coupon.service.js';
 import { UserCoupon } from '../user_coupon/user_coupon.entities.js';
 import { Roles } from "../constants/roles.js";
 import {
+  businessWallClockToInstant,
+  parseDateOnlyInput,
+  toDateOnlyString,
+} from "../shared/utils/dateUtils.js";
+import {
+  serializeReservation,
+  serializeReservationSlots,
+} from "./reservation.serializer.js";
+import {
   PAYMENT_HOLD_MINUTES,
   RELEASED_STATUSES,
   RESERVATION_STATUS,
@@ -121,12 +130,6 @@ function round2(value: number | string): number {
   return Math.round(Number(value) * 100) / 100;
 }
 
-/** Normaliza una fecha (Date o string ISO) a 'YYYY-MM-DD' local. */
-function toDateOnlyString(value: Date | string): string {
-  const date = value instanceof Date ? value : new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
 /** Normaliza una hora a 'HH:MM' (acepta 'HH:MM' y 'HH:MM:SS'). */
 function toTimeOnlyString(value: string): string {
   return value.slice(0, 5);
@@ -180,9 +183,11 @@ export const ReservationSchema:Schema = {
           throw new Error('El negocio no tiene horarios configurados.');
         }
 
-        // Obtener día de la semana de la reserva (1=lunes, 7=domingo)
-        const reserveDate = new Date(req.body.ReservationDate + 'T00:00:00');
-        const jsDay = reserveDate.getDay(); // 0=domingo, 1=lunes, ..., 6=sábado
+        // Obtener día de la semana de la reserva (1=lunes, 7=domingo).
+        // La fecha es date-only: se parsea como medianoche UTC para que el día
+        // calendario no dependa de la zona horaria del servidor.
+        const reserveDate = parseDateOnlyInput(String(req.body.ReservationDate));
+        const jsDay = reserveDate.getUTCDay(); // 0=domingo, 1=lunes, ..., 6=sábado
         const scheduleDay = jsDay === 0 ? 7 : jsDay; // Convertir a 1=lunes, 7=domingo
 
         const daySchedule = schedule.find(s => s.day === scheduleDay);
@@ -262,16 +267,15 @@ export function reservationDateTimeError(
   ReservationTime: string
 ): string | null {
   try {
-    const [hours, minutes] = ReservationTime.split(':').map(Number);
-    const reserveDate = new Date(ReservationDate + 'T00:00:00');
+    // La fecha/hora se interpreta como hora de pared de Argentina (UTC-3) y se
+    // compara contra el instante actual en UTC.
+    const reservationInstant = businessWallClockToInstant(ReservationDate, ReservationTime);
 
-    if (Number.isNaN(reserveDate.getTime()) || !Number.isFinite(hours) || !Number.isFinite(minutes)) {
+    if (Number.isNaN(reservationInstant.getTime())) {
       return 'Fecha u hora inválida';
     }
 
-    reserveDate.setHours(hours, minutes, 0, 0);
-
-    if (reserveDate <= new Date()) {
+    if (reservationInstant <= new Date()) {
       return 'El horario de reserva ya pasó. Por favor seleccioná una fecha y hora futuras.';
     }
 
@@ -301,7 +305,7 @@ export const validateDateTime = (req: Request, res: Response, next: NextFunction
 async function findAll(req: Request, res: Response) {
   try {
     const reservations = await repository.findAll();
-    res.send({ data: reservations });
+    res.send({ data: reservations.map(serializeReservation) });
   } catch (e) {
     res.status(500).send({ error: e instanceof Error ? e.message : String(e) });
   }
@@ -310,7 +314,7 @@ async function findAll(req: Request, res: Response) {
 async function findAllFromUser(req: Request, res: Response) {
   try {
     const reservations = await em.find(Reservation, {user:Number(req.params.id)},{populate: ['pitch.business']});
-    res.send({ data: reservations });
+    res.send({ data: reservations.map(serializeReservation) });
   } catch (e) {
     res.status(500).send({ error: e });
     console.log(e)
@@ -364,7 +368,7 @@ async function findByBusiness(req: Request, res: Response) {
       return;
     }
 
-    res.status(200).json({ data: reservations });
+    res.status(200).json({ data: reservations.map(serializeReservation) });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -373,7 +377,7 @@ async function findByBusiness(req: Request, res: Response) {
 async function findOne(req: Request, res: Response) {
   try {
     const reservation = await repository.findOne(Number.parseInt(req.params.id));
-    res.send({ data: reservation });
+    res.send({ data: serializeReservation(reservation) });
   } catch (e) {
     res.status(500).send({ error: e instanceof Error ? e.message : String(e) });
   }
@@ -482,7 +486,10 @@ async function add(req: Request, res: Response) {
       throw error;
     }
 
-    res.status(201).send({ data: reservation, expiresAt: reservation.paymentExpiresAt });
+    res.status(201).send({
+      data: serializeReservation(reservation),
+      expiresAt: reservation.paymentExpiresAt,
+    });
   } catch (e: any) {
     if (isUniqueSlotViolation(e)) {
       sendSlotConflict(res);
@@ -545,7 +552,10 @@ async function remove(req: Request, res: Response) {
       return;
     }
 
-    res.send({ message: "Reservation removed successfully", data: outcome.reservation });
+    res.send({
+      message: "Reservation removed successfully",
+      data: serializeReservation(outcome.reservation),
+    });
   } catch (e: any) {
     res.status(400).send({ error: e.message });
   }
@@ -771,7 +781,10 @@ async function update(req: Request, res: Response) {
       return;
     }
 
-    res.send({ message: "Reservation updated successfully", data: outcome.reservation });
+    res.send({
+      message: "Reservation updated successfully",
+      data: serializeReservation(outcome.reservation),
+    });
   } catch (e: any) {
     if (isUniqueSlotViolation(e)) {
       sendSlotConflict(res);
@@ -785,7 +798,7 @@ async function findOccupiedSlotsByPitch(req: Request, res: Response) {
   try {
     const pitchId = Number(req.params.pitchId);
     const occupiedSlots = await repository.findOccupiedSlotsByPitch(pitchId);
-    res.status(200).json({ data: occupiedSlots });
+    res.status(200).json({ data: occupiedSlots.map(serializeReservationSlots) });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -942,7 +955,7 @@ async function cancel(req: Request, res: Response) {
 
     res.send({
       message: 'Reservation canceled successfully',
-      data: outcome.reservation,
+      data: serializeReservation(outcome.reservation),
       cancelledPayments: outcome.cancelledPayments,
     });
   } catch (e: any) {
@@ -1030,7 +1043,7 @@ async function confirm(req: Request, res: Response) {
       return;
     }
 
-    res.json({ data: outcome.reservation });
+    res.json({ data: serializeReservation(outcome.reservation) });
   } catch (e: any) {
     res.status(400).send({ error: e.message });
   }
@@ -1089,7 +1102,7 @@ export async function rate(req: Request, res: Response) {
         const businessRepository = new BusinessRepository();
         await businessRepository.updateAverageRating(reservation.pitch.business.id!);
 
-        res.json(reservation);
+        res.json(serializeReservation(reservation));
     } catch (error) {
         res.status(500).json({ message: 'Error rating reservation', error });
     }
