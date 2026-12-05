@@ -54,9 +54,8 @@ describe('POST /api/login', () => {
       .post('/api/login')
       .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
-    // El controlador de producción responde 201 (creación de sesión/token),
-    // no 200. Ver nota de discrepancia con la spec en el reporte.
-    expect(response.status).toBe(201);
+    // El controlador de producción responde 200 (login válido).
+    expect(response.status).toBe(200);
     expect(response.body.data.token).toEqual(expect.any(String));
     expect(response.body.data.token.length).toBeGreaterThan(0);
   });
@@ -83,7 +82,7 @@ describe('GET /api/users/findAll (protegido, sólo admin)', () => {
     const login = await request(app)
       .post('/api/login')
       .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
-    expect(login.status).toBe(201);
+    expect(login.status).toBe(200);
 
     const token = login.body.data.token as string;
 

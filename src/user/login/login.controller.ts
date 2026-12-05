@@ -35,5 +35,5 @@ export async function login(req:Request, res:Response){
         return
     }
     const token = createToken(userFound) 
-    res.status(201).send({ data: { token } }) // crea y devuelve el token
+    res.status(200).send({ data: { token } }) // crea y devuelve el token
 }
