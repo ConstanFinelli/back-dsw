@@ -26,7 +26,9 @@ export function authenticateWithCategories(allowedCategories: string[]) {
 
     Jwt.verify(token, process.env.JWT_SECRET as string, (err, decoded: any) => {
       if (err) {
-        res.status(403).json({ message: "Invalid token" });
+        // 401: el cliente no está autenticado (token ausente, inválido o expirado).
+        // 403 queda reservado para "autenticado pero sin permisos".
+        res.status(401).json({ message: "Invalid or expired token" });
         return;
       }
       
