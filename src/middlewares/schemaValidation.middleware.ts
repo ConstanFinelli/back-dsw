@@ -9,7 +9,13 @@ const validateSchema = async(req: Request, res:Response, next:NextFunction, sche
     );
     const errors = validationResult(req)
     if(!errors.isEmpty()){
-        res.status(400).json({ errors: errors.array()})
+        res.status(400).json({
+            error: 'Error de validación',
+            details: errors.array().map((e) => ({
+                field: (e as { path?: string }).path,
+                message: e.msg
+            }))
+        })
         return
     }
     const sanitizedInput: {[key:string]: any} = {};
@@ -31,7 +37,10 @@ const validateSchema = async(req: Request, res:Response, next:NextFunction, sche
           categoryEntity = await categoryRepo.findByUsertype(raw);
         }
         if (!categoryEntity) {
-          res.status(400).json({ errors: [{ msg: 'Category not found', param: 'categoryId' }]});
+          res.status(400).json({
+            error: 'Error de validación',
+            details: [{ field: 'categoryId', message: 'Category not found' }]
+          });
           return;
         }
         sanitizedInput.category = categoryEntity;
@@ -49,7 +58,7 @@ const validateSchema = async(req: Request, res:Response, next:NextFunction, sche
       }
     } catch (e) {
       console.error('Error resolving category in middleware:', e);
-      res.status(500).json({ message: 'Internal server error' });
+      res.status(500).json({ error: 'Error interno del servidor' });
       return;
     }
     req.body.sanitizedInput = sanitizedInput;
