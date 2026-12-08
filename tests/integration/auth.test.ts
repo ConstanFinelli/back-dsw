@@ -67,6 +67,25 @@ describe('POST /api/login', () => {
 
     expect(response.status).toBe(401);
     expect(response.body).not.toHaveProperty('data');
+    expect(response.body.error).toBe('Email o contraseña incorrectos');
+  });
+
+  it('responde 401 con el mismo mensaje cuando el email no existe (anti enumeración)', async () => {
+    const nonExistent = await request(app)
+      .post('/api/login')
+      .send({ email: 'no.existe@example.com', password: 'cualquier-cosa' });
+
+    const wrongPassword = await request(app)
+      .post('/api/login')
+      .send({ email: ADMIN_EMAIL, password: 'contraseña-incorrecta' });
+
+    expect(nonExistent.status).toBe(401);
+    expect(nonExistent.body).toEqual({
+      error: 'Email o contraseña incorrectos',
+    });
+    // Ambas respuestas deben ser indistinguibles para el cliente.
+    expect(nonExistent.status).toBe(wrongPassword.status);
+    expect(nonExistent.body).toEqual(wrongPassword.body);
   });
 });
 

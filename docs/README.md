@@ -270,6 +270,9 @@ Todas las rutas requieren rol **`admin`**.
   - `averageRating`: opcional, float entre `0.0` y `5.0`.
   - `owner`: ID de usuario (opcional en updates).
   - `locality`: ID de localidad existente.
+  - **Sólo en `POST`:** `owner` y `averageRating` se ignoran si vienen en el body.
+    El servidor asigna `owner` = usuario autenticado y `averageRating` = `0`
+    (autoregistro de negocio; luego un `admin` lo activa).
 
 #### `PUT /api/business/activate/:id`
 Marca `active = true`, registra `activatedAt` y, si el usuario dueño no tiene rol `admin`, lo promueve a `business_owner`.
