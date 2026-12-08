@@ -6,13 +6,13 @@ import type { SqlEntityManager } from '@mikro-orm/postgresql';
 export class PitchRepository {
     public async findAll():Promise<Pitch[] | undefined>{
         const em = orm.em.fork(); // ← AGREGAR fork()
-        const pitchs = await em.find(Pitch, {}, {populate:['business', 'reservations']})
+        const pitchs = await em.find(Pitch, {}, {populate:['business']})
         return pitchs as Pitch[];
     }
 
     public async findByBusinessId(businessId:number):Promise<Pitch[] | undefined>{
         const em = orm.em.fork(); 
-        const pitchs = await em.find(Pitch, {business: businessId}, {populate:['business', 'reservations']})
+        const pitchs = await em.find(Pitch, {business: businessId}, {populate:['business']})
         return pitchs as Pitch[];
     }
     
