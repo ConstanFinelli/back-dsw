@@ -13,6 +13,29 @@ import { normalizeEmail } from '../shared/utils/emailNormalizer.js';
 
 dotenv.config();
 
+// Validación de NODE_ENV (OBLIGATORIO)
+const REQUIRED_NODE_ENVS = ['development', 'test', 'production'];
+const nodeEnv = process.env.NODE_ENV;
+
+if (!nodeEnv) {
+  console.error('❌ ERROR CRÍTICO: NODE_ENV no está definido');
+  console.error('   La aplicación debe ejecutarse con NODE_ENV definido');
+  console.error('   Valores válidos: development, test, production');
+  process.exit(1);
+}
+
+if (!REQUIRED_NODE_ENVS.includes(nodeEnv)) {
+  console.error(`❌ ERROR CRÍTICO: NODE_ENV='${nodeEnv}' no es válido`);
+  console.error('   Valores válidos: development, test, production');
+  process.exit(1);
+}
+
+if (nodeEnv !== 'test') {
+  console.log(`✅ NODE_ENV: ${nodeEnv}`);
+}
+
+export { nodeEnv };
+
 // Node resuelve el timezone del proceso a partir de `process.env.TZ`.
 // Fijarlo acá (y no después de los imports) garantiza que tanto Node
 // (`Date` con componentes locales) como PostgreSQL (SET timezone del pool en
@@ -85,7 +108,7 @@ const adminPassword =
 
 // En tests se omiten TODAS las validaciones para no acoplar la suite al
 // entorno de despliegue.
-if (process.env.NODE_ENV !== 'test') {
+if (nodeEnv !== 'test') {
     // El par debe ser consistente: si una está definida, la otra también.
     if (adminEmailRaw && !adminPassword) {
         console.error('❌ ADMIN_EMAIL está definida pero ADMIN_PASSWORD falta');
@@ -98,7 +121,7 @@ if (process.env.NODE_ENV !== 'test') {
 
     // Fail-fast en producción: sin credenciales configuradas no se puede
     // garantizar un administrador inicial seguro.
-    if (process.env.NODE_ENV === 'production') {
+    if (nodeEnv === 'production') {
         if (!adminEmailRaw || !adminPassword) {
             console.error(
                 '❌ ADMIN_EMAIL y ADMIN_PASSWORD son obligatorias en producción. ' +
