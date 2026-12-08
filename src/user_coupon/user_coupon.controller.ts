@@ -11,12 +11,12 @@ const repository = new UserCouponRepository();
 /**
  * Obtiene todos los cupones asignados (solo admin)
  */
-const findAll: RequestHandler = async (req, res) => {
+const findAll: RequestHandler = async (req, res, next) => {
     try {
         const userCoupons = await repository.findAll();
         res.status(200).send({ data: (userCoupons ?? []).map(serializeUserCoupon) });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
@@ -24,7 +24,7 @@ const findAll: RequestHandler = async (req, res) => {
  * Obtiene un cupón asignado específico por ID
  * Validando que el cupón pertenezca al usuario que lo solicita
  */
-const findOne: RequestHandler = async (req, res) => {
+const findOne: RequestHandler = async (req, res, next) => {
     try {
         const userCouponId = Number.parseInt(req.params.id);
 
@@ -49,15 +49,15 @@ const findOne: RequestHandler = async (req, res) => {
         }
 
         res.status(200).send({ data: serializeUserCoupon(userCoupon) });
-    } catch (e: any) {
-        res.status(500).send({ error: e?.message || 'Internal error' });
+    } catch (e) {
+        next(e);
     }
 }
 
 /**
  * Obtiene todos los cupones de un usuario
  */
-const findByUser: RequestHandler = async (req, res) => {
+const findByUser: RequestHandler = async (req, res, next) => {
     try {
         const userId = Number.parseInt(req.params.userId);
 
@@ -76,8 +76,8 @@ const findByUser: RequestHandler = async (req, res) => {
         const userCoupons = await repository.findByUserId(userId);
         // Siempre 200 devolviendo [] si no hay resultados
         res.status(200).send({ data: (userCoupons ?? []).map(serializeUserCoupon) });
-    } catch (e: any) {
-        res.status(500).send({ error: e?.message || 'Internal error' });
+    } catch (e) {
+        next(e);
     }
 }
 
@@ -93,7 +93,7 @@ const findByUser: RequestHandler = async (req, res) => {
  *  - cupón no vencido (400)
  *  - sin asignación previa del mismo cupón al mismo usuario (409)
  */
-const assignExisting: RequestHandler = async (req, res) => {
+const assignExisting: RequestHandler = async (req, res, next) => {
     try {
         const userId = Number(req.body?.userId);
         const couponId = Number(req.body?.couponId);
@@ -152,8 +152,8 @@ const assignExisting: RequestHandler = async (req, res) => {
             : null;
 
         res.status(201).send({ data: serializeUserCoupon(populated ?? userCoupon) });
-    } catch (e: any) {
-        res.status(500).send({ error: e?.message || 'Internal error' });
+    } catch (e) {
+        next(e);
     }
 }
 

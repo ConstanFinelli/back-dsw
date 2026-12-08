@@ -203,7 +203,7 @@ export const ChangePasswordSchema: Schema = {
         errorMessage: 'New password is required and must be a string'
     },
 };
-async function findAll(req: Request, res: Response): Promise<void> {
+async function findAll(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const users = await userRepository.findAll();
         
@@ -222,12 +222,11 @@ async function findAll(req: Request, res: Response): Promise<void> {
 
         res.json({ data: usersResponse });
     } catch (e) {
-        console.error('Error finding users:', e);
-        res.status(500).json({ message: "Internal server error" });
+        next(e);
     }
 }
 
-async function findOne(req: Request, res: Response): Promise<void> {
+async function findOne(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const userId = Number(req.params.id);
         
@@ -248,12 +247,11 @@ async function findOne(req: Request, res: Response): Promise<void> {
         
         res.json({ data: userResponse });
     } catch (e) {
-        console.error('Error finding user:', e);
-        res.status(500).json({ message: "Internal server error" });
+        next(e);
     }
 }
 
-async function add(req:Request, res: Response): Promise<void> {
+async function add(req:Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const user = req.body.sanitizedInput;
     
@@ -281,15 +279,11 @@ async function add(req:Request, res: Response): Promise<void> {
         });
 
     } catch(e) {
-        console.error('Error creating user:', e);
-        res.status(500).json({
-            message: "Internal server error",
-            error: e
-        });
+        next(e);
     }
 }
 
-async function deleteUser(req: Request, res: Response): Promise<void> {
+async function deleteUser(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const user = await userRepository.remove(Number(req.params.id));
         if (!user) {
@@ -298,10 +292,10 @@ async function deleteUser(req: Request, res: Response): Promise<void> {
         }
         res.send({ message: "User removed successfully" });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
-async function update(req: Request, res: Response): Promise<void> {
+async function update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const userId = Number(req.params.id);
 
@@ -323,8 +317,7 @@ async function update(req: Request, res: Response): Promise<void> {
             data: result,
         });
     } catch (e) {
-        console.error('Error updating user:', e);
-        res.status(500).send({ message: "Internal server error" });
+        next(e);
     }
 }
 
@@ -345,7 +338,7 @@ async function hasBusiness(req: Request, res: Response): Promise<void>{
     }
 }
 
-async function getMe(req: Request, res: Response): Promise<void> {
+async function getMe(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const userId = (req as AuthenticatedRequest).user?.id;
         if (!userId) {
@@ -363,12 +356,11 @@ async function getMe(req: Request, res: Response): Promise<void> {
 
         res.json({ data: serializeUser(user) });
     } catch (e) {
-        console.error('Error getting current user:', e);
-        res.status(500).json({ message: "Internal server error" });
+        next(e);
     }
 }
 
-async function updateMe(req: Request, res: Response): Promise<void> {
+async function updateMe(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const userId = Number((req as AuthenticatedRequest).user?.id);
         if (isNaN(userId) || userId <= 0) {
@@ -391,12 +383,11 @@ async function updateMe(req: Request, res: Response): Promise<void> {
             data: serializeUser(result),
         });
     } catch (e) {
-        console.error('Error updating current user:', e);
-        res.status(500).send({ message: "Internal server error" });
+        next(e);
     }
 }
 
-async function changePassword(req: Request, res: Response): Promise<void> {
+async function changePassword(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const userId = Number((req as AuthenticatedRequest).user?.id);
         if (isNaN(userId) || userId <= 0) {
@@ -429,12 +420,11 @@ async function changePassword(req: Request, res: Response): Promise<void> {
 
         res.status(200).json({ message: "Contraseña actualizada" });
     } catch (e) {
-        console.error('Error changing password:', e);
-        res.status(500).json({ message: "Internal server error" });
+        next(e);
     }
 }
 
-async function register(req:Request, res:Response){ // sin middleware
+async function register(req:Request, res:Response, next: NextFunction){ // sin middleware
     try {
         const user = req.body.sanitizedInput;
 
@@ -500,11 +490,7 @@ async function register(req:Request, res:Response){ // sin middleware
             return;
         }
 
-        console.error('Error creating user:', e);
-        res.status(500).json({
-            message: "Internal server error",
-            error: e
-        });
+        next(e);
     }
 }
 export { findAll, findOne, deleteUser, update, add, hasBusiness, register, getMe, updateMe, changePassword };

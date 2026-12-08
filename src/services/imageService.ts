@@ -1,19 +1,24 @@
 import { Readable } from 'stream';
 import path from 'path';
 import { v2 as cloudinary } from 'cloudinary';
+import { nodeEnv } from '../config/env.js';
 
 
 class CloudinaryService {
     constructor() {
-        console.log('Initializing Cloudinary...');
-        
+        if (nodeEnv !== 'production') {
+            console.log('Initializing Cloudinary...');
+        }
+
         cloudinary.config({
             cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
             api_key: process.env.CLOUDINARY_API_KEY,
             api_secret: process.env.CLOUDINARY_API_SECRET
         });
-        
-        console.log('Cloudinary configured');
+
+        if (nodeEnv !== 'production') {
+            console.log('Cloudinary configured');
+        }
     }
 
     async uploadFile(file: Express.Multer.File, courtId?: number): Promise<{ url: string; fileId: string }> {
