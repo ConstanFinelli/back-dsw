@@ -1,6 +1,6 @@
 // PRIMER import: carga .env y fija process.env.TZ antes de que se evalúe
 // cualquier otro módulo (ORM, jobs, controladores) que use fechas.
-import './config/env.js';
+import { ADMIN_EMAIL, ADMIN_PASSWORD } from './config/env.js';
 
 import express from 'express';
 import {couponRouter} from './coupon/coupon.route.js'
@@ -18,7 +18,7 @@ import cors from "cors";
 import orm from './shared/db/orm.js';
 import { RequestContext } from '@mikro-orm/core';
 import { authenticateWithCategories } from './middlewares/auth.middleware.js';
-import { DatabaseSeeder } from './shared/seed/seed.js';
+import { ensureInfrastructure, seedAdmin } from './shared/seed/seed.js';
 import { initReminderJob } from './jobs/reminderJob.js';
 import { initReservationExpiryJob } from './jobs/reservationExpiryJob.js';
 import { initReservationReadyToPayJob } from './jobs/reservationReadyToPayJob.js';
@@ -26,6 +26,10 @@ import { initPaymentPendingExpiryJob } from './jobs/paymentPendingExpiryJob.js';
 import { initCouponExpiryJob } from './jobs/couponExpiryJob.js';
 
 const app = express();
+
+app.disable('x-powered-by');
+const trustProxy = Number.parseInt(process.env.TRUST_PROXY ?? '', 10) || 0;
+app.set('trust proxy', trustProxy);
 
 console.log(`[Timezone] TZ=${process.env.TZ}, Node timezone offset=${new Date().getTimezoneOffset()}`);
 
@@ -92,16 +96,16 @@ async function start() {
       await orm.getSchemaGenerator().updateSchema();
     }
 
-    // El EntityManager se crea después de preparar el esquema para evitar
-    // operaciones sobre tablas que todavía no existen.
-    const em = orm.em.fork();
-    const needsSeeding = await DatabaseSeeder.needsInitialSeeding(em);
+    // Infraestructura SIEMPRE (unaccent + categorías), idempotente. Debe
+    // correr antes del admin para que la categoría admin exista.
+    await ensureInfrastructure(orm);
 
-    if (needsSeeding) {
-      console.log('Base de datos nueva detectada, ejecutando seeding inicial...');
-      await DatabaseSeeder.seedInitialData(em);
+    // Admin inicial solo si las credenciales están configuradas. Así se evita
+    // buscar por un email undefined y se permite levantar la app sin admin.
+    if (ADMIN_EMAIL && ADMIN_PASSWORD) {
+      await seedAdmin(orm);
     } else {
-      console.log('Base de datos ya tiene datos, saltando seeding inicial');
+      console.log('ℹ️  ADMIN_EMAIL/ADMIN_PASSWORD no definidas, omitiendo seed de admin');
     }
 
     // inicia el servidor

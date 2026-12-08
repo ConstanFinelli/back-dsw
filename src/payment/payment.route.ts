@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticateWithCategories } from '../middlewares/auth.middleware.js';
+import { paymentCheckLimiter } from '../middlewares/rateLimit.middleware.js';
 import { Roles } from '../constants/roles.js';
 import {
   checkPaymentStatus,
@@ -32,6 +33,7 @@ paymentRouter.post(
 paymentRouter.get(
   '/check/:reservationId',
   authenticateWithCategories([Roles.USER, Roles.ADMIN]),
+  paymentCheckLimiter,
   checkPaymentStatus
 );
 

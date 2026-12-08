@@ -65,7 +65,7 @@ export function createToken(user: User): string { // crea el JWT
     },
     jwtSecret,
     {
-      expiresIn: '24h',
+      expiresIn: (process.env.JWT_EXPIRES_IN || '1h') as SignOptions['expiresIn'],
     }
   );
 }

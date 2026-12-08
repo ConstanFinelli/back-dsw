@@ -17,6 +17,7 @@ import {
     ChangePasswordSchema
 } from "./user.controller.js";
 import { authenticateWithCategories } from "../middlewares/auth.middleware.js";
+import { registerLimiter } from "../middlewares/rateLimit.middleware.js";
 import { Roles } from '../constants/roles.js';
 import { validateSchemaWithParams } from "../middlewares/schemaValidation.middleware.js";
 export const userRouter = Router();
@@ -35,7 +36,7 @@ userRouter.post("/change-password", authenticateWithCategories([Roles.ADMIN, Rol
 // CRUD de usuarios: exclusivo de administradores
 userRouter.get("/findAll", authenticateWithCategories([Roles.ADMIN]), findAll);
 userRouter.post("/add", authenticateWithCategories([Roles.ADMIN]), validateSchemaWithParams(UserSchema, allowedFields), add);
-userRouter.post("/register", validateSchemaWithParams(UserRegisterSchema, allowedFieldsRegister), register);
+userRouter.post("/register", registerLimiter, validateSchemaWithParams(UserRegisterSchema, allowedFieldsRegister), register);
 userRouter.get("/findOne/:id", authenticateWithCategories([Roles.ADMIN]), findOne);
 userRouter.put("/update/:id", authenticateWithCategories([Roles.ADMIN]), validateSchemaWithParams(UserUpdateSchema, allowedFieldsUpdate), update);
 userRouter.delete("/delete/:id", authenticateWithCategories([Roles.ADMIN]), deleteUser);
