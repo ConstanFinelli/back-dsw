@@ -145,6 +145,68 @@ if (nodeEnv !== 'test') {
         console.error('❌ ADMIN_PASSWORD debe tener al menos 8 caracteres');
         process.exit(1);
     }
+    // Validación de variables críticas obligatorias en producción
+    if (nodeEnv === 'production') {
+        const criticalVars = [
+            { name: 'JWT_SECRET', value: process.env.JWT_SECRET },
+            { name: 'CORS_ORIGIN', value: process.env.CORS_ORIGIN },
+            { name: 'FRONTEND_URL', value: process.env.FRONTEND_URL },
+            { name: 'TRUST_PROXY', value: process.env.TRUST_PROXY }
+        ];
+
+        const missingVars = criticalVars
+            .filter(v => !v.value || v.value.trim() === '')
+            .map(v => v.name);
+
+        if (missingVars.length > 0) {
+            console.error(
+                `❌ Las siguientes variables son obligatorias en producción: ${missingVars.join(', ')}`
+            );
+            process.exit(1);
+        }
+
+        // 1. JWT_SECRET: nunca aceptar el placeholder de ejemplo en producción.
+        const jwtSecretEnv = process.env.JWT_SECRET;
+        if (jwtSecretEnv === 'super-secret-jwt-key-cambiar-en-produccion-123456789') {
+            console.error('❌ JWT_SECRET no puede ser el valor de ejemplo del .env.example');
+            process.exit(1);
+        }
+
+        // 2. CORS_ORIGIN: debe apuntar a un dominio real, no a localhost.
+        const corsOrigin = process.env.CORS_ORIGIN;
+        if (corsOrigin && (corsOrigin.includes('localhost') || corsOrigin.includes('127.0.0.1'))) {
+            console.error('❌ CORS_ORIGIN no puede ser localhost en producción');
+            process.exit(1);
+        }
+
+        // 3. FRONTEND_URL: no localhost y siempre HTTPS.
+        const frontendUrl = process.env.FRONTEND_URL;
+        if (frontendUrl && (frontendUrl.includes('localhost') || frontendUrl.includes('127.0.0.1'))) {
+            console.error('❌ FRONTEND_URL no puede ser localhost en producción');
+            process.exit(1);
+        }
+        if (frontendUrl && !frontendUrl.startsWith('https://')) {
+            console.error('❌ FRONTEND_URL debe usar HTTPS en producción (debe empezar con https://)');
+            process.exit(1);
+        }
+
+        // 4. TRUST_PROXY: entero ≥ 1 (1 en Render, 2 si hay Cloudflare delante).
+        const trustProxy = process.env.TRUST_PROXY;
+        const trustProxyNum = Number(trustProxy);
+        if (!Number.isInteger(trustProxyNum) || trustProxyNum < 1) {
+            console.error(
+                '❌ TRUST_PROXY debe ser un entero ≥ 1 en producción (usar "1" para Render, "2" si hay Cloudflare)'
+            );
+            process.exit(1);
+        }
+
+        // 5. DB_SSL: la conexión a la base de datos debe ser cifrada.
+        const dbSsl = process.env.DB_SSL;
+        if (dbSsl !== 'true') {
+            console.error('❌ DB_SSL debe ser "true" en producción para conexión segura a la base de datos');
+            process.exit(1);
+        }
+    }
 }
 
 // El email se normaliza con la misma regla que usa el login (incluye Gmail).
