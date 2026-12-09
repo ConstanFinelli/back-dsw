@@ -61,13 +61,39 @@ El servidor queda disponible en [http://localhost:3000](http://localhost:3000).
 | `TZ` | No | `UTC` | Zona horaria del proceso. Debe ser `UTC`. |
 | `CORS_ORIGIN` | No | `http://localhost:5173` | Orígenes permitidos separados por coma. `*` permite todos. |
 | `TRUST_PROXY` | No | `0` | Número de proxies de confianza delante del servidor. Cuando tu app está detrás de un proxy (Render, Cloudflare, Nginx), todas las peticiones llegan con la IP del proxy, no la IP real del cliente. Esta variable le dice a Express cuántos proxies confiar para leer la IP real del header `X-Forwarded-For`. **Valores:** `0` = desarrollo local (sin proxy), `1` = Render/Railway/Heroku, `2` = Cloudflare+Render o Nginx+Render. **Importante:** El rate limiting usa la IP del cliente para contar intentos. Si no confiás en el proxy correcto, todos los usuarios comparten la misma IP y se bloquean entre sí. No setees un valor mayor al número real de proxies (un atacante podría falsificar el header). |
-| `NODE_ENV` | No | `development` | `development` o `production`. |
+| `NODE_ENV` | **Sí** | — | Entorno de ejecución — `development`, `test` o `production`. |
 | `RESERVATION_READY_TO_PAY_HOURS` | No | `1` | Horas antes del turno en que la reserva pasa a `listo_pagar`. |
 | `DB_DEBUG` | No | `false` | `true` habilita el log SQL de MikroORM. |
 | `ADMIN_EMAIL` | Sí en producción | — | Email del administrador inicial. Se normaliza automáticamente (Gmail: sin puntos ni `+tag`). |
 | `ADMIN_PASSWORD` | Sí en producción | — | Password del administrador inicial (mínimo 8 caracteres). |
 
 \* Requerida salvo que se usen las variables `DB_*` separadas.
+
+### NODE_ENV (OBLIGATORIO)
+
+Define el entorno de ejecución de la aplicación. **Debe estar definido** antes de iniciar el servidor.
+
+**Valores válidos:**
+- `development`: Entorno local de desarrollo.
+- `test`: Entorno de pruebas. Desactiva rate limiting.
+- `production`: Entorno de producción.
+
+**Comportamiento:**
+- Si no está definido: la aplicación falla al iniciar con mensaje claro
+- Si tiene un valor inválido: la aplicación falla al iniciar con mensaje claro
+
+**Ejemplo de uso:**
+```bash
+# Desarrollo
+NODE_ENV=development npm run dev
+
+# Producción
+NODE_ENV=production npm start
+```
+
+**Importante:** Esta variable afecta el comportamiento de rate limiting (desactivado en test) y validaciones de seguridad.
+
+**Nota para despliegue:** Si tu hosting (Render, Railway, etc.) no define NODE_ENV automáticamente, debes configurarlo manualmente en las variables de entorno del panel de control.
 
 ## Desarrollo local
 

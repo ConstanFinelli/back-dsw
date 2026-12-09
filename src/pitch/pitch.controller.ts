@@ -4,6 +4,8 @@ import { PitchRepository } from './pitch.repository.js';
 import { cloudinaryService } from '../services/imageService.js'; // ← CAMBIAR IMPORT
 import orm from '../shared/db/orm.js';
 import { Business } from '../business/business.entities.js';
+import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
+import { Roles } from '../constants/roles.js';
 import { Schema } from 'express-validator';
 
 const repository = new PitchRepository();
@@ -68,8 +70,14 @@ export const PitchSchema:Schema = {
     }
 }
 
-async function add(req: Request, res: Response): Promise<void> {
+async function add(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+        const authUser = (req as AuthenticatedRequest).user;
+        if (!authUser) {
+            res.status(401).json({ error: 'Unauthenticated' });
+            return;
+        }
+
         const { rating, business } = req.body.sanitizedInput;
         
         if (!rating) {
@@ -83,11 +91,20 @@ async function add(req: Request, res: Response): Promise<void> {
         
 
         const em = orm.em.fork();
-        const businessExists = await em.findOne(Business, {id: business});
+        const businessExists = await em.findOne(Business, {id: business}, { populate: ['owner'] });
         
         if (!businessExists) {
             res.status(400).json({ error: 'Non-existent Business' });
             return;
+        }
+
+        // Solo el dueño del negocio (o un admin) puede crear canchas en él.
+        if (authUser.category !== Roles.ADMIN) {
+            const ownerId = Number(businessExists.owner?.id);
+            if (ownerId !== Number(authUser.id)) {
+                res.status(403).json({ error: 'No tienes permiso para crear canchas en este negocio' });
+                return;
+            }
         }
         // Procesar imagen...
         const files = req.files as { [fieldname: string]: Express.Multer.File[] };
@@ -112,12 +129,12 @@ async function add(req: Request, res: Response): Promise<void> {
         const pitch = await repository.add(pitchData);
         res.status(201).json({ data: pitch });
 
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 
-async function update(req: Request, res: Response): Promise<void> {
+async function update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const pitchToUpdate = await repository.findOne(Number(req.params.id));
         if (!pitchToUpdate) {
@@ -141,7 +158,7 @@ async function update(req: Request, res: Response): Promise<void> {
                 imageUrl = uploadResult.url;
                 driveFileId = uploadResult.fileId;
             } catch (uploadError) {
-                res.status(500).json({ error: 'Failed to upload image' });
+                next(uploadError);
                 return;
             }
         }
@@ -160,12 +177,12 @@ async function update(req: Request, res: Response): Promise<void> {
         const pitch = await repository.update(Number(req.params.id), updatedData);
         res.status(200).json({ data: pitch , message: 'Pitch updated successfully' });
 
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 
-async function remove(req: Request, res: Response): Promise<void> {
+async function remove(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const pitchToDelete = await repository.findOne(Number(req.params.id));
         if (!pitchToDelete) {
@@ -184,22 +201,22 @@ async function remove(req: Request, res: Response): Promise<void> {
         const pitch = await repository.remove(Number(req.params.id));
         res.status(200).json({ data: pitchToDelete, message: 'Pitch deleted successfully' });
 
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 
-async function findAll(req: Request, res: Response): Promise<void> {
+async function findAll(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         // Devolver todas las pitches (sin filtros) para este endpoint
         const pitchs = await repository.findAll();
         res.status(200).json({ data: pitchs });
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 
-async function findByBusinessId(req: Request, res: Response): Promise<void> {
+async function findByBusinessId(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const businessId = Number(req.params.businessId);
         
@@ -216,13 +233,13 @@ async function findByBusinessId(req: Request, res: Response): Promise<void> {
         }
         
         res.status(200).json({ data: pitchs });
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 
 
-async function findAllFromActiveBusinesses(req: Request, res: Response): Promise<void> {
+async function findAllFromActiveBusinesses(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         // Leer filtros desde query params y aplicar filtrado solo sobre negocios activos
         const filters = { ...req.query } as any;
@@ -243,12 +260,12 @@ async function findAllFromActiveBusinesses(req: Request, res: Response): Promise
             return;
         }
         res.status(200).json({ data: pitchs });
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 
-async function findOne(req: Request, res: Response): Promise<void> {
+async function findOne(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const pitch = await repository.findOne(Number(req.params.id));
         if (!pitch) {
@@ -256,8 +273,8 @@ async function findOne(req: Request, res: Response): Promise<void> {
             return;
         }
         res.status(200).json({ data: pitch });
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 

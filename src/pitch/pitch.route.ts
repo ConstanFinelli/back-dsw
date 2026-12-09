@@ -29,14 +29,26 @@ const allowedFields = [
 ];
 
 // Rutas
-pitchRouter.get("/getAll", findAll);
+pitchRouter.get(
+  "/getAll",
+  authenticateWithCategories([Roles.ADMIN, Roles.OWNER, Roles.USER]),
+  findAll,
+);
 pitchRouter.get(
   "/getByBusiness/:businessId",
   authenticateWithCategories([Roles.ADMIN, Roles.OWNER, Roles.USER]),
   findByBusinessId,
 );
-pitchRouter.get("/getOne/:id", findOne);
-pitchRouter.get("/getAllFromActiveBusinesses", findAllFromActiveBusinesses);
+pitchRouter.get(
+  "/getOne/:id",
+  authenticateWithCategories([Roles.ADMIN, Roles.OWNER, Roles.USER]),
+  findOne,
+);
+pitchRouter.get(
+  "/getAllFromActiveBusinesses",
+  authenticateWithCategories([Roles.ADMIN, Roles.OWNER, Roles.USER]),
+  findAllFromActiveBusinesses,
+);
 pitchRouter.post(
   "/add",
   authenticateWithCategories([Roles.ADMIN, Roles.OWNER]),

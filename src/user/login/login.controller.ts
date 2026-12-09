@@ -26,12 +26,14 @@ export async function login(req:Request, res:Response){
 
     const userFound = await repository.findByEmail(toLog.email) // busca por email
     if(!userFound){
-        res.status(404).send({message:'User not found'})
+        // Respuesta genérica: no revelar si el email está registrado (anti user enumeration)
+        res.status(401).send({error:'Email o contraseña incorrectos'})
         return
     }
     const passwordOk = await bcrypt.compare(req.body.password, userFound.password) // compara las contraseñas hasheadas
     if(!passwordOk){
-        res.status(401).send({message:'Contraseña incorrecta'})
+        // Mismo mensaje y status que el caso "email inexistente"
+        res.status(401).send({error:'Email o contraseña incorrectos'})
         return
     }
     const token = createToken(userFound) 

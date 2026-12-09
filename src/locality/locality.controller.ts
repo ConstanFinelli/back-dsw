@@ -35,17 +35,17 @@ export const LocalitySchema:Schema = {
   },
 }
 
-async function findAll(req: Request, res: Response) {
+async function findAll(req: Request, res: Response, next: NextFunction) {
     try {
         const repository = new LocalityRepository();
         const localities = await repository.findAll();
         res.send({ data: localities });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function add(req: Request, res: Response) {
+async function add(req: Request, res: Response, next: NextFunction) {
     try {
         const repository = new LocalityRepository();
         const locality = new Locality();
@@ -56,11 +56,11 @@ async function add(req: Request, res: Response) {
         await repository.add(locality);
         res.status(201).send({ message: "Locality created successfully", data: locality });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function findOne(req: Request, res: Response) {
+async function findOne(req: Request, res: Response, next: NextFunction) {
     try {
         const repository = new LocalityRepository();
         const locality = await repository.findOne(Number(req.params.id));
@@ -70,11 +70,11 @@ async function findOne(req: Request, res: Response) {
         }
         res.send({ data: locality });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function update (req: Request, res: Response) {
+async function update (req: Request, res: Response, next: NextFunction) {
     try {
         const repository = new LocalityRepository();
         const localityFound = await repository.findOne(Number(req.params.id));
@@ -91,11 +91,11 @@ async function update (req: Request, res: Response) {
         await repository.update(locality);
         res.send({ message: "Locality updated successfully", data: locality });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function remove(req: Request, res: Response) {
+async function remove(req: Request, res: Response, next: NextFunction) {
     try {
         const repository = new LocalityRepository();
         const locality = await repository.findOne(Number(req.params.id));
@@ -107,7 +107,7 @@ async function remove(req: Request, res: Response) {
         await repository.remove(locality.id);
         res.send({ message: "Locality removed successfully" });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 

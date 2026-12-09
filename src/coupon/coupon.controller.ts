@@ -123,22 +123,22 @@ const AssignCouponSchema: Schema = {
     }
 }
 
-async function findAll(req:Request, res:Response){
+async function findAll(req:Request, res:Response, next:NextFunction){
     try{
         const coupons = await repository.findAll()
         res.status(200).send({data:coupons.map(serializeCoupon)})
     }
     catch(e){
-        res.status(500).send({message: e instanceof Error ? e.message : String(e)})
+        next(e)
     }
 }
 
-async function findOne(req:Request, res:Response){
+async function findOne(req:Request, res:Response, next:NextFunction){
     try{
         const coupon = await repository.findOne(Number.parseInt(req.params.id))
         res.status(200).send({data:serializeCoupon(coupon)})
     }catch(e){
-        res.status(500).send({error: e instanceof Error ? e.message : String(e)})
+        next(e)
     }
 }
 
@@ -220,7 +220,7 @@ async function update(req:Request, res:Response){
     }
 }
 
-async function getActiveWelcomeCoupon(req:Request, res:Response){
+async function getActiveWelcomeCoupon(req:Request, res:Response, next:NextFunction){
     try{
         const activeWelcome = await couponService.getActiveWelcomeTemplate()
         if (!activeWelcome) {
@@ -229,7 +229,7 @@ async function getActiveWelcomeCoupon(req:Request, res:Response){
         }
         res.status(200).send({ data: serializeCoupon(activeWelcome) })
     }catch(e:any){
-        res.status(500).send({error: e instanceof Error ? e.message : String(e)})
+        next(e)
     }
 }
 

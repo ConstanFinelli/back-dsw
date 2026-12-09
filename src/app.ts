@@ -1,6 +1,6 @@
 // PRIMER import: carga .env y fija process.env.TZ antes de que se evalúe
 // cualquier otro módulo (ORM, jobs, controladores) que use fechas.
-import { ADMIN_EMAIL, ADMIN_PASSWORD } from './config/env.js';
+import { ADMIN_EMAIL, ADMIN_PASSWORD, nodeEnv } from './config/env.js';
 
 import express from 'express';
 import {couponRouter} from './coupon/coupon.route.js'
@@ -14,6 +14,7 @@ import { loginRouter } from './user/login/login.route.js';
 import { userCouponRouter } from './user_coupon/user_coupon.route.js';
 import { paymentRouter } from './payment/payment.route.js';
 import cors from "cors";
+import helmet from 'helmet';
 
 import orm from './shared/db/orm.js';
 import { RequestContext } from '@mikro-orm/core';
@@ -24,6 +25,7 @@ import { initReservationExpiryJob } from './jobs/reservationExpiryJob.js';
 import { initReservationReadyToPayJob } from './jobs/reservationReadyToPayJob.js';
 import { initPaymentPendingExpiryJob } from './jobs/paymentPendingExpiryJob.js';
 import { initCouponExpiryJob } from './jobs/couponExpiryJob.js';
+import { notFoundHandler, globalErrorHandler } from './middlewares/errorHandler.middleware.js';
 
 const app = express();
 
@@ -31,7 +33,9 @@ app.disable('x-powered-by');
 const trustProxy = Number.parseInt(process.env.TRUST_PROXY ?? '', 10) || 0;
 app.set('trust proxy', trustProxy);
 
-console.log(`[Timezone] TZ=${process.env.TZ}, Node timezone offset=${new Date().getTimezoneOffset()}`);
+if (nodeEnv !== 'production') {
+    console.log(`[Timezone] TZ=${process.env.TZ}, Node timezone offset=${new Date().getTimezoneOffset()}`);
+}
 
 const port = Number.parseInt(process.env.PORT ?? '', 10) || 3000;
 const corsOrigins = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
@@ -43,6 +47,9 @@ app.use(express.json())
 app.use(cors({
     origin: corsOrigins.includes('*') ? true : corsOrigins,
 }));
+
+// Headers de seguridad HTTP (X-Frame-Options, HSTS, nosniff, etc.).
+app.use(helmet());
 
 // Health check: no requiere autenticación y verifica conectividad con la base de datos.
 app.get('/api/health', async (_req, res) => {
@@ -80,6 +87,12 @@ app.use('/api/login', loginRouter); // Login SIN protección
 app.use('/api/user-coupons', userCouponRouter); // Gestión de cupones asignados a usuarios
 app.use('/api/payments', paymentRouter);
 
+// 404 handler (debe ir después de todos los routers)
+app.use(notFoundHandler);
+
+// Error handler global (debe ser el último middleware)
+app.use(globalErrorHandler);
+
 // Deja la base de datos lista (migraciones o sincronización) y levanta el servidor.
 async function start() {
   try {
@@ -111,7 +124,11 @@ async function start() {
     // inicia el servidor
     app.listen(port, () => {
       console.log(`Server is running on port ${port}`);
-      console.log('Base de datos sincronizada y lista');
+      if (nodeEnv === 'production') {
+        console.log('Migraciones aplicadas y base de datos lista');
+      } else {
+        console.log('Base de datos sincronizada y lista');
+      }
       initReminderJob();
       initReservationExpiryJob();
       initReservationReadyToPayJob();

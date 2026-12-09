@@ -28,18 +28,17 @@ export const CategorySchema:Schema = {
   }
 }
 
-const findAll: RequestHandler = async (req, res) => {
+const findAll: RequestHandler = async (req, res, next) => {
   try {
     const categories = await repository.findAll();
     res.send({ data: categories ?? null });
     return;
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Unexpected error";
-    res.status(500).send({ message });
+  } catch (e) {
+    next(e);
   }
 };
 
-const findOne: RequestHandler = async (req, res) => {
+const findOne: RequestHandler = async (req, res, next) => {
   try {
     const category = await repository.findOne(Number(req.params.id));
     if (!category) {
@@ -47,13 +46,12 @@ const findOne: RequestHandler = async (req, res) => {
       return
     }
     res.send({ data: category });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Unexpected error";
-    res.status(500).send({ message });
+  } catch (e) {
+    next(e);
   }
 };
 
-const add: RequestHandler = async (req, res) => {
+const add: RequestHandler = async (req, res, next) => {
   const input = req.body.sanitizedInput;
   if (!input.description || !input.usertype) {
     res.status(400).send({ message: "Missing required fields" });
@@ -69,13 +67,12 @@ const add: RequestHandler = async (req, res) => {
       return;
     }
     res.status(201).send({ message: "Category created successfully", data: newCategory });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Unexpected error";
-    res.status(500).send({ message });
+  } catch (e) {
+    next(e);
   }
 };
 
-const remove: RequestHandler = async (req, res) => {
+const remove: RequestHandler = async (req, res, next) => {
   try {
     const deletedCategory = await repository.remove(Number(req.params.id));
     if (!deletedCategory) {
@@ -83,13 +80,12 @@ const remove: RequestHandler = async (req, res) => {
       return;
     }
     res.status(200).send({ message: "Category deleted successfully", data: deletedCategory });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Unexpected error";
-    res.status(500).send({ message });
+  } catch (e) {
+    next(e);
   }
 };
 
-const update: RequestHandler = async (req, res) => {
+const update: RequestHandler = async (req, res, next) => {
   const input = req.body.sanitizedInput;
   const id = Number(req.params.id);
 
@@ -107,9 +103,8 @@ const update: RequestHandler = async (req, res) => {
       return;
     }
     res.status(200).send({ message: "Category updated successfully", data: result });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Unexpected error";
-    res.status(500).send({ message });
+  } catch (e) {
+    next(e);
   }
 };
 

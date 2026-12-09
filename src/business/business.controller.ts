@@ -1,5 +1,6 @@
 import { Schema } from "express-validator";
 import {BusinessRepository} from "./business.repository.js";
+import {Business} from "./business.entities.js";
 import { Request, Response, NextFunction } from "express";
 import orm from "../shared/db/orm.js";
 import { User } from "../user/user.entities.js";
@@ -7,6 +8,7 @@ import { Locality } from "../locality/locality.entities.js";
 import { UserRepository } from "../user/user.repository.js";
 import { CategoryRepository } from "../category/category.repository.js";
 import { Roles } from '../constants/roles.js';
+import { AuthenticatedRequest } from '../middlewares/auth.middleware.js';
 import { validateSchedule } from '../shared/utils/validateSchedule.js';
 
 
@@ -81,16 +83,24 @@ export const BusinessSchema:Schema = {
   },
 }
 
-async function findAll(req: Request, res: Response) {
+/**
+ * Esquema de alta de negocio: excluye `owner` y `averageRating`, que el
+ * controller deriva en el servidor (usuario autenticado y 0).
+ */
+export const BusinessCreateSchema: Schema = { ...BusinessSchema };
+delete BusinessCreateSchema.owner;
+delete BusinessCreateSchema.averageRating;
+
+async function findAll(req: Request, res: Response, next: NextFunction) {
     try {
         const businesses = await businessRepository.findAll();
         res.send({ data: businesses });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function findOne(req: Request, res: Response) {
+async function findOne(req: Request, res: Response, next: NextFunction) {
     try {
         const business = await businessRepository.findOne(Number(req.params.id));
         if (!business) {
@@ -99,25 +109,43 @@ async function findOne(req: Request, res: Response) {
         }
         res.send({ data: business });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function add(req: Request, res: Response) {
+async function add(req: Request, res: Response, next: NextFunction) {
     try {
-        const business = req.body.sanitizedInput;
-        const newBusiness = await businessRepository.add(business);
+        const authUser = (req as AuthenticatedRequest).user;
+        if (!authUser) {
+            res.status(401).send({ message: "Unauthenticated" });
+            return;
+        }
+
+        const sanitized = req.body.sanitizedInput ?? {};
+
+        // Allowlist explícita: `owner` y `averageRating` nunca se toman del body.
+        // - `owner` es siempre el usuario autenticado (evita crear negocios a nombre de otro).
+        // - `averageRating` arranca en 0 y solo se recalcula a partir de las canchas.
+        // Los IDs numéricos de las relaciones son convertidos a referencias por MikroORM
+        // al hacer `em.create(Business, ...)`.
+        const businessData = {
+            owner: Number(authUser.id),
+            locality: sanitized.locality,
+            businessName: sanitized.businessName,
+            address: sanitized.address,
+            reservationDepositPercentage: sanitized.reservationDepositPercentage,
+            averageRating: 0,
+            schedule: sanitized.schedule,
+        } as unknown as Business;
+
+        const newBusiness = await businessRepository.add(businessData);
         res.status(201).send({ message: "Business created successfully", data: newBusiness });
-    } catch (e: any) {
-        console.error('Error creating business:', e);
-        res.status(500).send({ 
-            message: "Error creating business", 
-            error: e.message || e 
-        });
+    } catch (e) {
+        next(e);
     }
 }
 
-async function update(req: Request, res: Response) {
+async function update(req: Request, res: Response, next: NextFunction) {
     try {
         const businessId = req.params.id;
         if (!businessId) {
@@ -134,11 +162,11 @@ async function update(req: Request, res: Response) {
         
         res.send({ message: "Business updated successfully", data: updatedBusiness });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function remove(req: Request, res: Response) {
+async function remove(req: Request, res: Response, next: NextFunction) {
     try {
         const business = await businessRepository.remove(Number(req.params.id));
         if (!business) {
@@ -147,11 +175,11 @@ async function remove(req: Request, res: Response) {
         }
         res.send({ message: "Business removed successfully" });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function findInactive(req: Request, res: Response) {
+async function findInactive(req: Request, res: Response, next: NextFunction) {
     try {
         const businesses = await businessRepository.findAll();
         if (!businesses) {
@@ -165,11 +193,11 @@ async function findInactive(req: Request, res: Response) {
         }
         res.send({ data: inactive });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 
-async function findBusinessByOwnerId(req: Request, res: Response): Promise<void> {
+async function findBusinessByOwnerId(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
         const ownerId = Number(req.params.ownerId);
         
@@ -186,12 +214,12 @@ async function findBusinessByOwnerId(req: Request, res: Response): Promise<void>
         }
         
         res.status(200).json({ data: businesses });
-    } catch (e: any) {
-        res.status(500).json({ error: e.message });
+    } catch (e) {
+        next(e);
     }
 }
 
-async function activate(req: Request, res: Response) {
+async function activate(req: Request, res: Response, next: NextFunction) {
     try {
         const bId = Number(req.params.id);
         if (!bId) {
@@ -241,7 +269,7 @@ async function activate(req: Request, res: Response) {
             data: updatedBusiness 
         });
     } catch (e) {
-        res.status(500).send({ message: e instanceof Error ? e.message : String(e) });
+        next(e);
     }
 }
 

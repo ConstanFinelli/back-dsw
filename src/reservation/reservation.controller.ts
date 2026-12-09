@@ -302,27 +302,26 @@ export const validateDateTime = (req: Request, res: Response, next: NextFunction
     next();
 };
 
-async function findAll(req: Request, res: Response) {
+async function findAll(req: Request, res: Response, next: NextFunction) {
   try {
     const reservations = await repository.findAll();
     res.send({ data: reservations.map(serializeReservation) });
   } catch (e) {
-    res.status(500).send({ error: e instanceof Error ? e.message : String(e) });
+    next(e);
   }
 }
 
-async function findAllFromUser(req: Request, res: Response) {
+async function findAllFromUser(req: Request, res: Response, next: NextFunction) {
   try {
     const reservations = await em.find(Reservation, {user:Number(req.params.id)},{populate: ['pitch.business']});
     res.send({ data: reservations.map(serializeReservation) });
   } catch (e) {
-    res.status(500).send({ error: e });
-    console.log(e)
+    next(e);
   }
 }
 
 
-async function findByBusiness(req: Request, res: Response) {
+async function findByBusiness(req: Request, res: Response, next: NextFunction) {
   try {
     const businessId = Number(req.params.businessId);
 
@@ -369,17 +368,17 @@ async function findByBusiness(req: Request, res: Response) {
     }
 
     res.status(200).json({ data: reservations.map(serializeReservation) });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
+  } catch (e) {
+    next(e);
   }
 }
 
-async function findOne(req: Request, res: Response) {
+async function findOne(req: Request, res: Response, next: NextFunction) {
   try {
     const reservation = await repository.findOne(Number.parseInt(req.params.id));
     res.send({ data: serializeReservation(reservation) });
   } catch (e) {
-    res.status(500).send({ error: e instanceof Error ? e.message : String(e) });
+    next(e);
   }
 }
 
@@ -794,13 +793,13 @@ async function update(req: Request, res: Response) {
   }
 }
 
-async function findOccupiedSlotsByPitch(req: Request, res: Response) {
+async function findOccupiedSlotsByPitch(req: Request, res: Response, next: NextFunction) {
   try {
     const pitchId = Number(req.params.pitchId);
     const occupiedSlots = await repository.findOccupiedSlotsByPitch(pitchId);
     res.status(200).json({ data: occupiedSlots.map(serializeReservationSlots) });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
+  } catch (e) {
+    next(e);
   }
 }
 
@@ -1049,7 +1048,7 @@ async function confirm(req: Request, res: Response) {
   }
 }
 
-export async function rate(req: Request, res: Response) {
+export async function rate(req: Request, res: Response, next: NextFunction) {
     try {
         const rating = Number(req.body.rating);
         
@@ -1104,20 +1103,20 @@ export async function rate(req: Request, res: Response) {
 
         res.json(serializeReservation(reservation));
     } catch (error) {
-        res.status(500).json({ message: 'Error rating reservation', error });
+        next(error);
     }
 }
 
-async function triggerRemindersManually(req: Request, res: Response) {
+async function triggerRemindersManually(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await checkAndSendReminders();
     res.status(200).json({ message: "Recordatorios procesados con éxito", result });
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
+  } catch (error) {
+    next(error);
   }
 }
 
-async function sendTestReminder(req: Request, res: Response) {
+async function sendTestReminder(req: Request, res: Response, next: NextFunction) {
   try {
     const reservationId = Number(req.params.id);
     const em = orm.em.fork();
@@ -1137,8 +1136,8 @@ async function sendTestReminder(req: Request, res: Response) {
       message: `Recordatorio de prueba enviado a ${reservation.user.email}`,
       result,
     });
-  } catch (error: any) {
-    res.status(500).json({ error: error.message });
+  } catch (error) {
+    next(error);
   }
 }
 
