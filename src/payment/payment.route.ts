@@ -11,34 +11,38 @@ import {
 
 export const paymentRouter = Router();
 
+const allowedPaymentRoles = [Roles.USER, Roles.OWNER, Roles.ADMIN];
+
 /**
  * Pagos con MercadoPago (Checkout Pro + polling).
  *
- * Solo el cliente dueño de la reserva o un ADMIN. La validación de ownership
- * se hace en el controller porque `verifyReservationOwnership` también admite
- * al dueño de la cancha, y acá el negocio no debe ver ni operar pagos.
+ * Solo el cliente dueño de la reserva o un ADMIN. Se admite `Roles.OWNER`
+ * porque un dueño de negocio también puede reservar canchas como cliente; la
+ * validación de ownership en el controller (`hasReservationAccess`) restringe
+ * el acceso únicamente a `reservation.user` o `ADMIN`, impidiendo que el
+ * dueño de la cancha opere pagos de reservas ajenas.
  */
 paymentRouter.post(
   '/deposit/:reservationId',
-  authenticateWithCategories([Roles.USER, Roles.ADMIN]),
+  authenticateWithCategories(allowedPaymentRoles),
   createDepositPreference
 );
 
 paymentRouter.post(
   '/balance/:reservationId',
-  authenticateWithCategories([Roles.USER, Roles.ADMIN]),
+  authenticateWithCategories(allowedPaymentRoles),
   createBalancePreference
 );
 
 paymentRouter.get(
   '/check/:reservationId',
-  authenticateWithCategories([Roles.USER, Roles.ADMIN]),
+  authenticateWithCategories(allowedPaymentRoles),
   paymentCheckLimiter,
   checkPaymentStatus
 );
 
 paymentRouter.get(
   '/status/:reservationId',
-  authenticateWithCategories([Roles.USER, Roles.ADMIN]),
+  authenticateWithCategories(allowedPaymentRoles),
   getPaymentStatus
 );

@@ -351,7 +351,7 @@ Acepta `multipart/form-data` (campo de archivo `image`, solo imágenes hasta **5
 | `PUT` | `/api/reservations/update/:id` | `business_owner` (dueño), `admin` | Actualizar reserva / transicionar estado |
 | `PUT` | `/api/reservations/cancel/:id` | `user` (dueño), `business_owner` (dueño), `admin` | Cancelar reserva y pagos pendientes |
 | `PUT` | `/api/reservations/confirm/:id` | `admin` | Confirmación manual (herramienta de testing) |
-| `PUT` | `/api/reservations/rate/:id` | `user` (dueño), `admin` | Calificar cancha tras reserva completada |
+| `PUT` | `/api/reservations/rate/:id` | `user` / `business_owner` (dueño reserva), `admin` | Calificar cancha tras reserva completada |
 | `DELETE` | `/api/reservations/remove/:id` | `user` (dueño), `business_owner` (dueño), `admin` | Eliminar reserva (solo sin pagos aprobados) |
 | `POST` | `/api/reservations/trigger-reminders` | `admin` | Ejecutar manualmente job de recordatorios |
 | `POST` | `/api/reservations/test-reminder/:id` | `admin` | Enviar recordatorio de prueba por email |
@@ -425,14 +425,14 @@ Elimina la reserva si no posee pagos aprobados (`400 Bad Request` en caso contra
 
 ### Pagos (`/api/payments`)
 
-Integración con **MercadoPago Checkout Pro** mediante preferencias y polling. Solo pueden operar el cliente dueño de la reserva o un `admin` (`business_owner` no tiene acceso a pagos).
+Integración con **MercadoPago Checkout Pro** mediante preferencias y polling. Solo pueden operar el usuario creador de la reserva (`user` o `business_owner` cuando reserva como cliente) o un `admin` (el dueño de la cancha no puede ver ni operar pagos de reservas ajenas).
 
 | Método | Ruta | Acceso | Descripción |
 |---|---|---|---|
-| `POST` | `/api/payments/deposit/:reservationId` | `user` (dueño), `admin` | Crear/reutilizar preferencia de seña |
-| `POST` | `/api/payments/balance/:reservationId` | `user` (dueño), `admin` | Crear/reutilizar preferencia de saldo restante |
-| `GET` | `/api/payments/check/:reservationId` | `user` (dueño), `admin` | Consultar MP, reconciliar y transicionar reserva |
-| `GET` | `/api/payments/status/:reservationId` | `user` (dueño), `admin` | Consultar estado local en DB (sin llamar a MP) |
+| `POST` | `/api/payments/deposit/:reservationId` | `user` / `business_owner` (dueño reserva), `admin` | Crear/reutilizar preferencia de seña |
+| `POST` | `/api/payments/balance/:reservationId` | `user` / `business_owner` (dueño reserva), `admin` | Crear/reutilizar preferencia de saldo restante |
+| `GET` | `/api/payments/check/:reservationId` | `user` / `business_owner` (dueño reserva), `admin` | Consultar MP, reconciliar y transicionar reserva |
+| `GET` | `/api/payments/status/:reservationId` | `user` / `business_owner` (dueño reserva), `admin` | Consultar estado local en DB (sin llamar a MP) |
 
 #### `POST /api/payments/deposit/:reservationId`
 Requiere reserva en estado `pendiente_pago` con hold vigente (`paymentExpiresAt` no vencido). Si ya existe un `Payment` `pending` con preferencia vigente en MP, la reutiliza (`200 OK`, `reused: true`).

@@ -45,7 +45,7 @@ reservationRouter.put("/confirm/:id", authenticateWithCategories([Roles.ADMIN]),
 
 reservationRouter.put(
     '/rate/:id',
-    authenticateWithCategories([Roles.USER, Roles.ADMIN]),
+    authenticateWithCategories([Roles.USER, Roles.OWNER, Roles.ADMIN]),
     rate
 );
 
