@@ -55,7 +55,7 @@ export const FINAL_STATUSES: ReservationStatus[] = [
  * `confirmada` -> `listo_pagar` es automática (a menos de 1 hora del turno y
  * con el resto sin pagar); no se dispara desde un endpoint. Los estados de pago
  * (`pendiente_pago` -> `confirmada` y `listo_pagar` -> `en curso`) los define el
- * webhook de Mercado Pago. `listo_pagar` es intermedio: no libera el slot y no
+ * polling de MercadoPago (`/payments/check`). `listo_pagar` es intermedio: no libera el slot y no
  * es terminal.
  */
 export const VALID_TRANSITIONS: Record<string, readonly string[]> = {

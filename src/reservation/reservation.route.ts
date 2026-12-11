@@ -39,7 +39,7 @@ reservationRouter.put("/cancel/:id", authenticateWithCategories([Roles.ADMIN, Ro
 /**
  * Confirmación manual SOLO para ADMIN (herramienta de testing).
  * En producción la transición pendiente_pago -> confirmada la dispara
- * exclusivamente el webhook de Mercado Pago; ningún cliente puede forzarla.
+ * exclusivamente el polling de Mercado Pago; ningún cliente puede forzarla.
  */
 reservationRouter.put("/confirm/:id", authenticateWithCategories([Roles.ADMIN]), verifyReservationOwnership, confirm);
 

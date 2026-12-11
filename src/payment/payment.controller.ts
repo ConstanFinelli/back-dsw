@@ -145,6 +145,45 @@ async function respondWithPreference(
     return;
   }
 
+  // Un pago en estado conflictivo requiere intervención manual: no se ofrece
+  // una nueva preferencia (podría duplicar el cobro mientras se revisa).
+  const conflict = await em.findOne(Payment, {
+    reservation: reservationId,
+    type,
+    status: PaymentStatus.CONFLICT,
+  });
+
+  if (conflict) {
+    res.status(409).json({
+      code: 'PAYMENT_CONFLICT',
+      error:
+        type === PaymentType.DEPOSIT
+          ? 'El pago de la seña de esta reserva tiene un conflicto pendiente de resolución. Contactá a soporte.'
+          : 'El pago del resto de esta reserva tiene un conflicto pendiente de resolución. Contactá a soporte.',
+    });
+    return;
+  }
+
+  // Un pago en proceso todavía puede acreditarse: no se crea otra preferencia
+  // (sería un segundo cobro sobre la misma reserva). El usuario debe esperar a
+  // que MercadoPago resuelva el cobro iniciado.
+  const inProcess = await em.findOne(Payment, {
+    reservation: reservationId,
+    type,
+    status: PaymentStatus.IN_PROCESS,
+  });
+
+  if (inProcess) {
+    res.status(409).json({
+      code: 'PAYMENT_IN_PROCESS',
+      error:
+        type === PaymentType.DEPOSIT
+          ? 'La seña de esta reserva está en proceso de pago. Esperá a que MercadoPago confirme el cobro.'
+          : 'El pago del resto de esta reserva está en proceso. Esperá a que MercadoPago confirme el cobro.',
+    });
+    return;
+  }
+
   const pending = await em.findOne(
     Payment,
     { reservation: reservationId, type, status: PaymentStatus.PENDING },
@@ -282,7 +321,7 @@ export async function createBalancePreference(req: Request, res: Response): Prom
  * Estado que MP informa para un pago, ya normalizado por `mercadopago.service`.
  * `pending` se acepta en la primitiva aunque el flujo de polling no lo use.
  */
-export type MercadoPagoDecision = 'approved' | 'rejected' | 'pending' | 'cancelled';
+export type MercadoPagoDecision = 'approved' | 'rejected' | 'pending' | 'cancelled' | 'in_process';
 
 export interface ReconcileResult {
   success: boolean;
@@ -392,6 +431,7 @@ function toLocalPaymentStatus(mpStatus: MercadoPagoDecision): PaymentStatus {
   if (mpStatus === 'approved') return PaymentStatus.APPROVED;
   if (mpStatus === 'rejected') return PaymentStatus.REJECTED;
   if (mpStatus === 'cancelled') return PaymentStatus.CANCELLED;
+  if (mpStatus === 'in_process') return PaymentStatus.IN_PROCESS;
   return PaymentStatus.PENDING;
 }
 
@@ -770,7 +810,12 @@ export async function checkPaymentStatus(req: Request, res: Response): Promise<v
     }
 
     for (const payment of payments) {
-      if (payment.status !== PaymentStatus.PENDING) continue;
+      if (
+        payment.status !== PaymentStatus.PENDING &&
+        payment.status !== PaymentStatus.IN_PROCESS
+      ) {
+        continue;
+      }
       const match = { amount: Number(payment.amount), type: payment.type };
 
       // Un error de red/credenciales de MP burbujea al catch → 502/503 vía
@@ -787,13 +832,21 @@ export async function checkPaymentStatus(req: Request, res: Response): Promise<v
         remote = selectPaymentCandidate(candidates, match);
       }
 
-      // Sin candidato compatible: sigue pending y se reintenta en el próximo poll.
+      // Sin candidato compatible: sigue en su estado y se reintenta en el próximo poll.
       if (!remote) continue;
 
       if (remote.status === 'approved') {
         await reconcileAndTransition(reservationId, payment.id, 'approved', remote.raw);
       } else if (remote.status === 'rejected' || remote.status === 'cancelled') {
         await reconcileAndTransition(reservationId, payment.id, remote.status, remote.raw);
+      } else if (remote.status === 'in_process' || remote.status === 'authorized') {
+        // `authorized` se promueve a `in_process`: el cobro fue iniciado y el
+        // usuario no debe ver el pago como pendiente (riesgo de doble pago).
+        // Persiste `in_process` solo si el pago local todavía está pending:
+        // nunca se degrada un `in_process` ya conocido a `pending`.
+        if (payment.status === PaymentStatus.PENDING) {
+          await reconcileAndTransition(reservationId, payment.id, 'in_process', remote.raw);
+        }
       }
     }
 

@@ -8,7 +8,7 @@ import { PitchRepository } from "../pitch/pitch.repository.js";
 import { BusinessRepository } from "../business/business.repository.js";
 import { Schema } from "express-validator";
 import { EntityManager, FilterQuery, LockMode } from "@mikro-orm/core";
-import { PaymentStatus } from "../payment/payment.entities.js";
+import { Payment, PaymentStatus } from "../payment/payment.entities.js";
 import { checkAndSendReminders } from "../jobs/reminderJob.js";
 import { mailService } from "../services/mailService.js";
 import { mercadoPagoService } from "../payment/mercadopago.service.js";
@@ -76,7 +76,7 @@ export async function liberarSiVinculado(
 }
 
 /**
- * Estados cuyo cambio de estado lo define el webhook de Mercado Pago.
+ * Estados cuyo cambio de estado lo define el polling de Mercado Pago.
  * `PUT /update/:id` no puede asignarlos: un usuario/owner no debe poder
  * simular pagos (pendiente_pago -> confirmada, listo_pagar -> en curso).
  */
@@ -311,10 +311,47 @@ async function findAll(req: Request, res: Response, next: NextFunction) {
   }
 }
 
+/**
+ * Resumen seguro de un `Payment` para el listado de reservas del usuario.
+ *
+ * Se evita serializar la entidad completa: `rawPayload` contiene la respuesta
+ * cruda de MercadoPago y no forma parte del contrato del listado (el detalle
+ * completo se expone solo en los endpoints de pago).
+ */
+function serializePaymentSummary(payment: Payment) {
+  return {
+    id: payment.id,
+    type: payment.type,
+    status: payment.status,
+    amount: Number(payment.amount),
+    currency: payment.currency,
+    preferenceId: payment.preferenceId ?? null,
+    paymentId: payment.paymentId ?? null,
+    statusDetail: payment.statusDetail ?? null,
+    paidAt: payment.paidAt ?? null,
+    createdAt: payment.createdAt,
+    updatedAt: payment.updatedAt ?? null,
+  };
+}
+
 async function findAllFromUser(req: Request, res: Response, next: NextFunction) {
   try {
-    const reservations = await em.find(Reservation, {user:Number(req.params.id)},{populate: ['pitch.business']});
-    res.send({ data: reservations.map(serializeReservation) });
+    // Fork por request: evita devolver `Payment`/`Reservation` cacheados en el
+    // identity map del EM de módulo (el estado de pago cambia por polling).
+    const readEm = orm.em.fork();
+    // `payments` se incluye para que el frontend pueda mostrar el indicador de
+    // "Pago en proceso" (Payment.status = 'in_process') en la tarjeta.
+    const reservations = await readEm.find(
+      Reservation,
+      { user: Number(req.params.id) },
+      { populate: ['pitch.business', 'payments'] }
+    );
+    res.send({
+      data: reservations.map((reservation) => ({
+        ...serializeReservation(reservation),
+        payments: reservation.payments.getItems().map(serializePaymentSummary),
+      })),
+    });
   } catch (e) {
     next(e);
   }
@@ -621,7 +658,7 @@ async function update(req: Request, res: Response) {
           }
         }
 
-        // Los estados de pago solo los mueve el webhook de Mercado Pago.
+        // Los estados de pago solo los mueve el polling de Mercado Pago.
         if (PAYMENT_MANAGED_STATUSES.includes(requestedStatus)) {
           return { kind: 'invalid', status: 400, body: { error: PAYMENT_TRANSITION_ERROR } };
         }
@@ -807,6 +844,7 @@ async function findOccupiedSlotsByPitch(req: Request, res: Response, next: NextF
 type CancelOutcome =
   | { kind: 'not_found' }
   | { kind: 'invalid_state'; status: string }
+  | { kind: 'in_process' }
   | {
       kind: 'cancelled';
       reservation: Reservation;
@@ -852,15 +890,24 @@ async function invalidatePreferenceIds(preferenceIds: readonly string[]): Promis
  *
  * Nota: los `Payment` pendientes se cancelan en la DB dentro de la transacción.
  * Las preferencias asociadas se invalidan en MercadoPago después del commit
- * (best-effort, fuera del lock): se actualiza su `date_of_expiration` a una
- * fecha pasada para que no puedan pagarse. Si esa actualización falla, la
- * primitiva de reconciliación sigue detectando el pago sobre una reserva
- * cancelada y reporta el conflicto para revisión manual (no se pierde el
- * registro del cobro).
+ * (best-effort, fuera del lock): se actualiza su ventana `expires:true` +
+ * `expiration_date_from/to` a fechas pasadas para que no puedan pagarse. Si esa
+ * actualización falla, la primitiva de reconciliación sigue detectando el pago
+ * sobre una reserva cancelada y reporta el conflicto para revisión manual (no se
+ * pierde el registro del cobro).
+ *
+ * Si existe un `Payment` `in_process`, la cancelación exige `force: true`
+ * (body o query). Sin el flag se responde 409 `PAYMENT_IN_PROCESS` para que el
+ * cliente confirme con una advertencia: liberar el slot mientras MercadoPago
+ * puede acreditar el cobro implica que el usuario podría perder el pago.
  */
 async function cancel(req: Request, res: Response) {
   try {
     const reservationId = Number.parseInt(req.params.id);
+    const bodyForce = (req.body as { force?: unknown } | undefined)?.force;
+    const queryForce = req.query?.force;
+    const force =
+      bodyForce === true || bodyForce === 'true' || queryForce === 'true';
 
     const outcome = await orm.em.transactional(async (em): Promise<CancelOutcome> => {
       // 1. FOR UPDATE sobre la reserva (mismo lock y orden que Fases 1 y 2).
@@ -885,31 +932,48 @@ async function cancel(req: Request, res: Response) {
         return { kind: 'invalid_state', status: reservation.status };
       }
 
-      // 3. Cancelar TODOS los pagos pendientes (puede haber más de uno por
-      //    reintentos) antes de liberar el slot.
-      const pendingPayments = reservation.payments
-        .getItems()
-        .filter((payment) => payment.status === PaymentStatus.PENDING);
+      const payments = reservation.payments.getItems();
+      const inProcessPayments = payments.filter(
+        (payment) => payment.status === PaymentStatus.IN_PROCESS
+      );
+
+      // 3. Un cobro en proceso todavía puede acreditarse. Sin confirmación
+      //    explícita del usuario no se libera el slot.
+      if (inProcessPayments.length > 0 && !force) {
+        console.warn(
+          `[cancel] Reserva ${reservationId}: cancelación retenida, hay ${inProcessPayments.length} Payment(s) in_process. Requiere force:true.`
+        );
+        return { kind: 'in_process' };
+      }
+
+      // 4. Cancelar TODOS los pagos pending/in_process (puede haber más de uno
+      //    por reintentos) antes de liberar el slot. Un pago aprobado no se
+      //    toca: no hay reembolso automático.
+      const paymentsToCancel = payments.filter(
+        (payment) =>
+          payment.status === PaymentStatus.PENDING ||
+          payment.status === PaymentStatus.IN_PROCESS
+      );
 
       const now = new Date();
-      for (const payment of pendingPayments) {
+      for (const payment of paymentsToCancel) {
         payment.status = PaymentStatus.CANCELLED;
         payment.statusDetail = 'Reservation cancelled';
         payment.updatedAt = now;
       }
 
       // Preferencias a invalidar en MercadoPago (se hace fuera de la tx).
-      const preferenceIds = pendingPayments
+      const preferenceIds = paymentsToCancel
         .map((payment) => payment.preferenceId)
         .filter((preferenceId): preferenceId is string => Boolean(preferenceId));
 
-      // 4. Liberar el slot.
+      // 5. Liberar el slot.
       const previousStatus = reservation.status;
       reservation.status = RESERVATION_STATUS.CANCELLED;
 
       await em.flush();
 
-      // 5. Liberar el cupón. Dentro de esta transacción no puede existir otra
+      // 6. Liberar el cupón. Dentro de esta transacción no puede existir otra
       //    reserva activa usando el cupón: esta reserva sigue bloqueada con
       //    PESSIMISTIC_WRITE hasta el commit y ninguna otra pudo tomarlo.
       const userCouponId = reservation.userCoupon?.id;
@@ -922,21 +986,21 @@ async function cancel(req: Request, res: Response) {
         }
       }
 
-      const paymentIds = pendingPayments.map((payment) => payment.id).join(', ') || 'ninguno';
+      const paymentIds = paymentsToCancel.map((payment) => payment.id).join(', ') || 'ninguno';
       console.log(
         `[cancel] Reserva ${reservationId} cancelada (estado previo: ${previousStatus}). ` +
-          `Payments pending cancelados: ${pendingPayments.length} (ids: ${paymentIds}).`
+          `Payments pending/in_process cancelados: ${paymentsToCancel.length} (ids: ${paymentIds}).`
       );
 
       return {
         kind: 'cancelled',
         reservation,
-        cancelledPayments: pendingPayments.length,
+        cancelledPayments: paymentsToCancel.length,
         preferenceIds,
       };
     });
 
-    // 5. Responder solo con la transacción ya commiteada.
+    // 6. Responder solo con la transacción ya commiteada.
     if (outcome.kind === 'not_found') {
       res.status(404).json({ error: 'Reservation not found' });
       return;
@@ -949,7 +1013,16 @@ async function cancel(req: Request, res: Response) {
       return;
     }
 
-    // 6. Invalidar preferencias en MP (best-effort, ya commiteado).
+    if (outcome.kind === 'in_process') {
+      res.status(409).json({
+        code: 'PAYMENT_IN_PROCESS',
+        error:
+          'La reserva tiene un pago en proceso. Si cancelás ahora, el horario se libera y el pago puede perderse. Confirmá con force:true para cancelar de todas formas.',
+      });
+      return;
+    }
+
+    // 7. Invalidar preferencias en MP (best-effort, ya commiteado).
     await invalidatePreferenceIds(outcome.preferenceIds);
 
     res.send({
@@ -972,7 +1045,7 @@ type ConfirmOutcome =
  * Confirmación manual del hold de pago — SOLO ADMIN (herramienta de testing).
  *
  * En producción la transición `pendiente_pago` -> `confirmada` la ejecuta el
- * webhook de Mercado Pago. Este endpoint existe únicamente para que un ADMIN
+ * polling de MercadoPago (`/payments/check`). Este endpoint existe únicamente para que un ADMIN
  * pueda forzarla manualmente en pruebas; se valida el rol también acá como
  * defensa en profundidad (el router ya lo restringe).
  */
