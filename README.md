@@ -38,62 +38,60 @@ El servidor queda disponible en [http://localhost:3000](http://localhost:3000).
 
 ## Variables de Entorno
 
-| Variable | Requerida | Default | Descripción |
-|----------|-----------|---------|-------------|
-| `PORT` | No | `3000` | Puerto HTTP del servidor. |
-| `DB_CLIENT_URL` | Sí* | — | Connection string de PostgreSQL. Alternativa: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`. |
-| `DB_SSL` | No | `false` | `true` para servidores que exigen SSL (Neon). |
-| `DB_USE_MIGRATIONS` | No | `false` | `true` aplica migraciones en vez de sincronizar el esquema. En producción se activa solo. |
-| `JWT_SECRET` | Sí | — | Clave para firmar los tokens JWT. |
-| `JWT_EXPIRES_IN` | No | `1h` | Tiempo de expiración de los tokens JWT. Formato: número + unidad (s/m/h/d). Ejemplos válidos: `30s`, `15m`, `1h`, `7d`. |
-| `CLOUDINARY_CLOUD_NAME` | Sí | — | Cloud name de Cloudinary. |
-| `CLOUDINARY_API_KEY` | Sí | — | API key de Cloudinary. |
-| `CLOUDINARY_API_SECRET` | Sí | — | API secret de Cloudinary. |
-| `SMTP_HOST` | Sí | — | Host SMTP para envío de mails. |
-| `SMTP_PORT` | No | `2525` | Puerto SMTP. |
-| `SMTP_SECURE` | No | `false` | `true` para TLS directo (puerto 465). |
-| `SMTP_USER` | Sí | — | Usuario SMTP. |
-| `SMTP_PASS` | Sí | — | Contraseña SMTP. |
-| `MAIL_FROM` | No | `no-reply@example.com` | Remitente de los mails. |
-| `MERCADOPAGO_ACCESS_TOKEN` | Sí | — | Access token de la aplicación de MercadoPago. |
-| `FRONTEND_URL` | Sí | `http://localhost:5173` | URL pública del frontend; se usa en las `back_urls` de MercadoPago. Sin barra final. |
-| `BUSINESS_TZ` | Sí | — | Zona horaria del negocio para cálculos de fecha calendario. Si falta, el arranque falla. |
-| `TZ` | No | `UTC` | Zona horaria del proceso. Debe ser `UTC`. |
-| `CORS_ORIGIN` | No | `http://localhost:5173` | Orígenes permitidos separados por coma. `*` permite todos. |
-| `TRUST_PROXY` | No | `0` | Número de proxies de confianza delante del servidor. Cuando tu app está detrás de un proxy (Render, Cloudflare, Nginx), todas las peticiones llegan con la IP del proxy, no la IP real del cliente. Esta variable le dice a Express cuántos proxies confiar para leer la IP real del header `X-Forwarded-For`. **Valores:** `0` = desarrollo local (sin proxy), `1` = Render/Railway/Heroku, `2` = Cloudflare+Render o Nginx+Render. **Importante:** El rate limiting usa la IP del cliente para contar intentos. Si no confiás en el proxy correcto, todos los usuarios comparten la misma IP y se bloquean entre sí. No setees un valor mayor al número real de proxies (un atacante podría falsificar el header). |
-| `NODE_ENV` | **Sí** | — | Entorno de ejecución — `development`, `test` o `production`. |
-| `RESERVATION_READY_TO_PAY_HOURS` | No | `1` | Horas antes del turno en que la reserva pasa a `listo_pagar`. |
-| `DB_DEBUG` | No | `false` | `true` habilita el log SQL de MikroORM. |
-| `ADMIN_EMAIL` | Sí en producción | — | Email del administrador inicial. Se normaliza automáticamente (Gmail: sin puntos ni `+tag`). |
-| `ADMIN_PASSWORD` | Sí en producción | — | Password del administrador inicial (mínimo 8 caracteres). |
+El backend usa **26 variables**. Se dividen en **críticas** (validadas al arrancar: si faltan o son inválidas, el proceso no inicia) y **operativas** (necesarias solo para una funcionalidad puntual: el servidor arranca igual, pero esa función falla).
 
-\* Requerida salvo que se usen las variables `DB_*` separadas.
+> Las validaciones críticas se ejecutan en `src/config/env.ts`, que es el primer import del entrypoint. La app aborta con `process.exit(1)` (o `throw`) antes de levantar el servidor.
 
-### NODE_ENV (OBLIGATORIO)
+### Variables CRÍTICAS (validadas al arrancar)
 
-Define el entorno de ejecución de la aplicación. **Debe estar definido** antes de iniciar el servidor.
+| Variable | Qué valida | Qué pasa si falta o es inválida |
+|----------|-----------|--------------------------------|
+| `NODE_ENV` | Debe ser exactamente `development`, `test` o `production`. | Falla al arrancar con `process.exit(1)` y mensaje explícito. |
+| `DB_CLIENT_URL` | Connection string de PostgreSQL (o el set `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`/`DB_NAME`). | MikroORM no puede inicializar y el arranque aborta. |
+| `DB_SSL` | En producción debe ser exactamente `"true"` (conexión cifrada). | Falla al arrancar: exige `DB_SSL=true`. |
+| `JWT_SECRET` | Clave para firmar los JWT. En producción **rechaza el placeholder del `.env.example`** (`super-secret-jwt-key-cambiar-en-produccion-123456789`). | Falla al arrancar si falta o si usa el valor de ejemplo. |
+| `CORS_ORIGIN` | Orígenes permitidos separados por coma. En producción **rechaza `localhost` y `127.0.0.1`**. | Falla al arrancar con `CORS_ORIGIN no puede ser localhost en producción`. |
+| `FRONTEND_URL` | URL pública del frontend (usada en las `back_urls` de MercadoPago). En producción **rechaza `localhost` y exige HTTPS** (`https://`). | Falla al arrancar si es localhost o no empieza con `https://`. |
+| `TRUST_PROXY` | Número de proxies de confianza delante del servidor. En producción exige un **entero ≥ 1**. | Falla al arrancar (`debe ser un entero ≥ 1`). |
+| `ADMIN_EMAIL` | Email del administrador inicial. Debe venir junto con `ADMIN_PASSWORD` (si una está, la otra también). Se normaliza (Gmail: sin puntos ni `+tag`). | Falla al arrancar si falta en producción o si su par no está. |
+| `ADMIN_PASSWORD` | Password del administrador inicial. **Mínimo 8 caracteres** y **rechaza placeholders** (`<CAMBIAR_EN_PRODUCCION>`, `cambiar-en-produccion-123`). | Falla al arrancar si falta, mide < 8 o usa un placeholder. |
+| `BUSINESS_TZ` | Zona horaria IANA del negocio para cálculos de fecha calendario (ej. `America/Argentina/Buenos_Aires`). Se valida en **todos** los entornos. | Arranque aborta con `BUSINESS_TZ no está definida`. |
 
-**Valores válidos:**
-- `development`: Entorno local de desarrollo.
-- `test`: Entorno de pruebas. Desactiva rate limiting.
-- `production`: Entorno de producción.
+**¿Cuántos proxies configurar en `TRUST_PROXY`?**
+- `0` → desarrollo local (sin proxy).
+- `1` → Render, Railway o Heroku.
+- `2` → Cloudflare + Render, o Nginx + Render.
 
-**Comportamiento:**
-- Si no está definido: la aplicación falla al iniciar con mensaje claro
-- Si tiene un valor inválido: la aplicación falla al iniciar con mensaje claro
+El rate limiting usa la IP del cliente para contar intentos: si no confiás en el proxy correcto, todos los usuarios comparten la IP del proxy y se bloquean entre sí. No setees un valor mayor al número real de proxies (un atacante podría falsificar `X-Forwarded-For`). Ver [Configuración de Despliegue](#configuración-de-despliegue).
 
-**Ejemplo de uso:**
-```bash
-# Desarrollo
-NODE_ENV=development npm run dev
+### Variables OPERATIVAS (sin validación de arranque)
 
-# Producción
-NODE_ENV=production npm start
-```
+El servidor inicia sin ellas, pero la funcionalidad asociada falla en tiempo de ejecución.
 
-**Importante:** Esta variable afecta el comportamiento de rate limiting (desactivado en test) y validaciones de seguridad.
+| Variable | Función | Qué pasa si falta |
+|----------|---------|-------------------|
+| `CLOUDINARY_CLOUD_NAME` | Cloud name de Cloudinary. | Los uploads de imágenes fallan. |
+| `CLOUDINARY_API_KEY` | API key de Cloudinary. | Los uploads de imágenes fallan. |
+| `CLOUDINARY_API_SECRET` | API secret de Cloudinary. | Los uploads de imágenes fallan. |
+| `SMTP_HOST` | Host SMTP para envío de mails. | Sin configuración SMTP cae a **Ethereal** (cuenta de prueba): los mails no se entregan a destinatarios reales. |
+| `SMTP_PORT` | Puerto SMTP. Default `465`. | Usa `465` / Ethereal. |
+| `SMTP_SECURE` | `true` para TLS directo. Default `false` (pero `SMTP_PORT=465` fuerza `secure`). | Usa el default. |
+| `SMTP_USER` | Usuario SMTP. | Cae a Ethereal; los mails no se entregan. |
+| `SMTP_PASS` | Contraseña SMTP. | Cae a Ethereal; los mails no se entregan. |
+| `MAIL_FROM` | Remitente de los mails. Default `no-reply@example.com`. | Usa el remitente por defecto. |
+| `MERCADOPAGO_ACCESS_TOKEN` | Access token de la app de MercadoPago. | Los endpoints de pago responden **503** (`MERCADOPAGO_ACCESS_TOKEN no está configurado`). |
 
-**Nota para despliegue:** Si tu hosting (Render, Railway, etc.) no define NODE_ENV automáticamente, debes configurarlo manualmente en las variables de entorno del panel de control.
+### Otras variables de configuración
+
+| Variable | Default | Descripción |
+|----------|---------|-------------|
+| `PORT` | `3000` | Puerto HTTP del servidor (Render lo inyecta automáticamente). |
+| `JWT_EXPIRES_IN` | `1h` | Expiración de los tokens JWT. Formato número + unidad (`30s`, `15m`, `1h`, `7d`). Un valor inválido aborta el arranque. |
+| `TZ` | `UTC` | Zona horaria del proceso. El código la fuerza a `UTC`; debe coincidir. |
+| `DB_USE_MIGRATIONS` | `false` | `true` aplica migraciones en vez de sincronizar el esquema. En producción se activa solo. |
+| `RESERVATION_READY_TO_PAY_HOURS` | `1` | Horas antes del turno en que la reserva pasa a `listo_pagar`. |
+| `DB_DEBUG` | `false` | `true` habilita el log SQL de MikroORM. |
+| `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME` | — | Alternativa a `DB_CLIENT_URL` (variables separadas). |
 
 ## Desarrollo local
 
@@ -119,12 +117,15 @@ Si no se definen `ADMIN_EMAIL`/`ADMIN_PASSWORD`, la aplicación arrancará igual
 
 ## Variables obligatorias en producción
 
-En producción (`NODE_ENV=production`), las siguientes variables son **obligatorias**:
+En producción (`NODE_ENV=production`) el arranque ejecuta **5 validaciones estrictas** y no inicia si alguna falla (`process.exit(1)`):
 
-- `ADMIN_EMAIL`: Email del administrador inicial.
-- `ADMIN_PASSWORD`: Password del administrador inicial (mínimo 8 caracteres).
+1. **`JWT_SECRET` obligatoria** — se rechaza el placeholder del `.env.example` (`super-secret-jwt-key-cambiar-en-produccion-123456789`).
+2. **`CORS_ORIGIN` obligatoria** — no puede contener `localhost` ni `127.0.0.1`.
+3. **`FRONTEND_URL` obligatoria** — no puede ser `localhost` y debe empezar con `https://`.
+4. **`TRUST_PROXY` obligatoria** — debe ser un entero ≥ `1` (`1` en Render, `2` con Cloudflare delante).
+5. **`DB_SSL` obligatoria** — debe ser exactamente `"true"`.
 
-Si faltan, la aplicación fallará al arrancar con `process.exit(1)`.
+Además, `ADMIN_EMAIL` y `ADMIN_PASSWORD` son obligatorias (password ≥ 8 caracteres, sin placeholders), y `NODE_ENV`, `BUSINESS_TZ` y `DB_CLIENT_URL` deben estar definidas en cualquier entorno. Ver [Variables de Entorno](#variables-de-entorno).
 
 **⚠️  Importante:**
 - No usar el valor de ejemplo (`<CAMBIAR_EN_PRODUCCION>`) en producción.
@@ -241,6 +242,49 @@ La cancelación es posible desde `pendiente_pago` o `confirmada`.
 - **CORS:** configurar `CORS_ORIGIN` con los orígenes del frontend, separados por coma.
 - **MercadoPago:** verificar `MERCADOPAGO_ACCESS_TOKEN` y `FRONTEND_URL`.
 - **Extensión `unaccent`:** el seed la instala automáticamente; no requiere pasos manuales.
+
+## Despliegue en Render
+
+1. **Crear el servicio:** en [Render](https://render.com) → **New → Web Service**, conectar el repositorio y setear **Root Directory** en `backend/`. Runtime: **Node**.
+2. **Build Command:**
+   ```bash
+   npm ci --include=dev && npm run build
+   ```
+   `--include=dev` es necesario porque TypeScript (y el resto de devDependencies) se usa para compilar.
+3. **Start Command:**
+   ```bash
+   npm start
+   ```
+4. **Environment Variables:** cargar todas las variables. Primero las **críticas**:
+
+   | Variable | Valor en Render |
+   |----------|-----------------|
+   | `NODE_ENV` | `production` |
+   | `DB_CLIENT_URL` | Connection string de la DB (Neon, etc.) |
+   | `DB_SSL` | `true` |
+   | `JWT_SECRET` | Secreto propio (nunca el placeholder) |
+   | `CORS_ORIGIN` | Dominio real del frontend (`https://tu-frontend.vercel.app`) |
+   | `FRONTEND_URL` | Dominio real del frontend, con `https://` y sin barra final |
+   | `TRUST_PROXY` | `1` (`2` si hay Cloudflare delante) |
+   | `ADMIN_EMAIL` | Email del admin inicial |
+   | `ADMIN_PASSWORD` | Password del admin (≥ 8 caracteres) |
+   | `BUSINESS_TZ` | `America/Argentina/Buenos_Aires` |
+
+   Luego las **operativas** (necesarias para funcionalidad completa):
+
+   | Variable | Valor |
+   |----------|-------|
+   | `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | Credenciales de Cloudinary |
+   | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | Credenciales SMTP (si faltan, cae a Ethereal) |
+   | `MERCADOPAGO_ACCESS_TOKEN` | Token de producción de MercadoPago (si falta, pagos → 503) |
+
+   > `PORT` lo inyecta Render automáticamente; no hace falta definirlo.
+
+5. **Deploy** y verificar el estado con:
+   ```bash
+   curl https://<tu-servicio>.onrender.com/api/health
+   ```
+   Debe responder `200` con el estado de la conexión a la base de datos. Si el servicio no arranca, revisar los logs: las validaciones de `env.ts` imprimen qué variable crítica falta o es inválida.
 
 ## Configuración de Despliegue
 
