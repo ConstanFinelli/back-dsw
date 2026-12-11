@@ -13,6 +13,7 @@ import {
   Preference as MercadoPagoPreferenceClient,
 } from 'mercadopago';
 import { Reservation } from '../reservation/reservation.entities.js';
+import { PAYMENT_HOLD_MINUTES } from '../reservation/reservationStateMachine.js';
 import { PaymentType } from './payment.entities.js';
 
 /**
@@ -247,10 +248,17 @@ export class MercadoPagoService {
    * sigue siendo la fuente de verdad: la redirección solo mejora la UX y no
    * reemplaza la verificación por API.
    *
-   * MercadoPago rechaza `auto_return` cuando las URLs no son HTTPS, por lo
-   * que tanto `back_urls` como `auto_return` se envían solo si `FRONTEND_URL`
-   * usa `https://`. En desarrollo (`http://localhost:5173`) se omiten y el
-   * usuario vuelve manualmente; el polling sigue funcionando igual.
+   * Las `back_urls` (a las que MercadoPago redirige al terminar el pago) se
+   * envían solo cuando `FRONTEND_URL` usa `https://` o es `localhost`; con
+   * otra URL no segura se omiten y el usuario vuelve manualmente. El polling
+   * sigue funcionando igual en ambos casos.
+   *
+   * La preferencia de la seña expira en `PAYMENT_HOLD_MINUTES` (mismos minutos
+   * que el hold de la reserva), de modo que MercadoPago no acepte el pago una
+   * vez liberado el slot. La vigencia se define con `expires: true` +
+   * `expiration_date_from/to`: `date_of_expiration` solo aplica a pagos en
+   * efectivo y no bloquea tarjetas. La del resto se crea sin ventana de
+   * expiración: su ventana de pago la gobierna el flujo de `listo_pagar`.
    */
   public async createPreference(
     reservation: Reservation,
@@ -267,6 +275,23 @@ export class MercadoPagoService {
     const isSecureFrontend =
       frontendUrl.startsWith('https://') || frontendUrl.startsWith('http://localhost');
     const backUrl = `${frontendUrl.replace(/\/+$/, '')}/payment/result`;
+
+    // Ventana de pago de la seña: `expires` + fechas es lo único que invalida
+    // el link para medios online (tarjetas). `date_of_expiration` solo aplica
+    // a pagos en efectivo, por eso no se usa.
+    const expirationWindow =
+      type === PaymentType.DEPOSIT
+        ? (() => {
+            const now = new Date();
+            return {
+              expires: true,
+              expiration_date_from: now.toISOString(),
+              expiration_date_to: new Date(
+                now.getTime() + PAYMENT_HOLD_MINUTES * 60 * 1000
+              ).toISOString(),
+            };
+          })()
+        : {};
 
     const body = {
       items: [
@@ -285,9 +310,12 @@ export class MercadoPagoService {
         reservation_id: reservation.id,
         payment_type: type,
       },
-      // Retorno automático al frontend; el polling sigue siendo la verdad.
-      // MP rechaza `auto_return` con URLs HTTP, así que en desarrollo
-      // (http://localhost:5173) ambos campos se omiten por completo.
+      // Sincroniza la ventana de pago de MP con el hold de la reserva: vencido
+      // el hold, la preferencia de la seña deja de aceptar pagos online.
+      ...expirationWindow,
+      // Retorno al frontend; el polling sigue siendo la fuente de verdad. Las
+      // `back_urls` se envían solo si `FRONTEND_URL` es HTTPS o `localhost`;
+      // con otra URL no segura se omiten y el usuario vuelve manualmente.
       ...(isSecureFrontend
         ? {
             back_urls: {
@@ -298,13 +326,6 @@ export class MercadoPagoService {
           }
         : {}),
     };
-
-    // TEMPORAL: diagnóstico de back_urls en Checkout Pro. Quitar tras validar.
-    console.log('[mercadopago][DEBUG] createPreference body:', JSON.stringify(body, null, 2));
-    console.log('[mercadopago][DEBUG] frontendUrl:', JSON.stringify(frontendUrl));
-    console.log('[mercadopago][DEBUG] isSecureFrontend:', isSecureFrontend);
-    console.log('[mercadopago][DEBUG] backUrl:', JSON.stringify(backUrl));
-    console.log('[mercadopago][DEBUG] body.back_urls presente:', 'back_urls' in body);
 
     const response = await preference.create({ body });
 
@@ -341,12 +362,49 @@ export class MercadoPagoService {
   }
 
   /**
+   * Indica si una preferencia ya no puede aceptar pagos online en MercadoPago.
+   *
+   * La vigencia online se define con `expires: true` + `expiration_date_to`;
+   * `date_of_expiration` solo aplica a pagos en efectivo. Si MP no confirma
+   * `expires: true`, no informa `expiration_date_to`, la fecha es inválida o
+   * la consulta falla, se responde `false` (conservador): ante la duda, el
+   * llamador debe retener el slot y reintentar en el próximo ciclo.
+   */
+  public async isPreferenceExpired(preferenceId: string): Promise<boolean> {
+    try {
+      const { preference } = this.getClients();
+      const response = await preference.get({ preferenceId });
+
+      if (response.expires !== true || !response.expiration_date_to) {
+        return false;
+      }
+
+      const expirationDate = new Date(response.expiration_date_to);
+      if (Number.isNaN(expirationDate.getTime())) {
+        return false;
+      }
+
+      return expirationDate.getTime() <= Date.now();
+    } catch (error) {
+      console.warn(
+        `[mercadopago] No se pudo verificar la expiración de la preferencia ${preferenceId} (${
+          error instanceof Error ? error.message : String(error)
+        }); se asume NO expirada.`
+      );
+      return false;
+    }
+  }
+
+  /**
    * Invalida una preferencia para que deje de ser pagable.
    *
    * MercadoPago no expone un endpoint de "cancelar preferencia": la forma
-   * soportada de deshabilitarla es actualizar `date_of_expiration` a una fecha
-   * ya vencida (`PUT /checkout/preferences/{id}`). El body del PUT se envía con
-   * los `items` existentes porque el SDK tipa ese campo como requerido.
+   * soportada de deshabilitarla es actualizar su ventana de vigencia a una
+   * fecha ya vencida (`PUT /checkout/preferences/{id}`). Se usa
+   * `expires: true` + `expiration_date_from/to` en el pasado (no
+   * `date_of_expiration`, que solo aplica a pagos en efectivo). El body del
+   * PUT se envía con los `items` existentes porque el SDK tipa ese campo como
+   * requerido.
    *
    * Es best-effort: nunca lanza. Si la preferencia ya no existe o MP rechaza
    * la actualización, se registra el motivo porque la cancelación de la reserva
@@ -361,12 +419,14 @@ export class MercadoPagoService {
         id: preferenceId,
         updatePreferenceRequest: {
           items: current.items ?? [],
-          date_of_expiration: new Date(Date.now() - 60_000).toISOString(),
+          expires: true,
+          expiration_date_from: new Date(Date.now() - 120_000).toISOString(),
+          expiration_date_to: new Date(Date.now() - 60_000).toISOString(),
         },
       });
 
       console.log(
-        `[mercadopago] Preferencia ${preferenceId} invalidada (date_of_expiration en el pasado).`
+        `[mercadopago] Preferencia ${preferenceId} invalidada (ventana de expiración en el pasado).`
       );
     } catch (error) {
       if (error instanceof MPNotFoundError) {
@@ -471,3 +531,14 @@ export function mercadoPagoErrorResponse(error: unknown): { status: number; mess
 }
 
 export const mercadoPagoService = new MercadoPagoService();
+
+/**
+ * Verifica si una preferencia ya no puede aceptar pagos online en MercadoPago.
+ *
+ * Wrapper funcional de `mercadoPagoService.isPreferenceExpired`, pensado para
+ * jobs que no quieren acoplarse a la instancia. Devuelve `false` ante
+ * cualquier duda o error (conservador).
+ */
+export async function isPreferenceExpiredInMP(preferenceId: string): Promise<boolean> {
+  return mercadoPagoService.isPreferenceExpired(preferenceId);
+}

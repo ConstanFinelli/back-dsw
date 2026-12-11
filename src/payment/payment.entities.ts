@@ -8,6 +8,15 @@ export enum PaymentType {
 
 export enum PaymentStatus {
   PENDING = 'pending',
+  /**
+   * Pago en proceso de acreditación (revisión de fraude, validación manual).
+   * El job `paymentPendingExpiryJob` lo re-checkea cada 5 min desde los 15 min.
+   * Si MP lo aprueba antes de 2h, se reconcilia automáticamente.
+   * Si MP lo rechaza antes de 2h, se aplica `reconcileAndTransition` (respeta
+   * el hold de 10 min de la reserva).
+   * Si después de 2h MP sigue sin confirmarlo, se libera la reserva.
+   */
+  IN_PROCESS = 'in_process',
   APPROVED = 'approved',
   REJECTED = 'rejected',
   CANCELLED = 'cancelled',
@@ -61,6 +70,17 @@ export class Payment {
 
   @Property({ type: 'json', nullable: true })
   rawPayload?: Record<string, unknown>;
+
+  /**
+   * Intentos fallidos de reconciliación de este pago.
+   *
+   * Lo incrementa `paymentPendingExpiryJob` cuando `reconcileAndTransition`
+   * devuelve `success: false` (p. ej. la reserva ya está en un estado final).
+   * Al llegar a 3 intentos el pago se cierra (`conflict` si MP cobró,
+   * `cancelled` si MP rechazó/canceló) para dejar de reintentar cada 5 min.
+   */
+  @Property({ default: 0 })
+  reconcileAttempts?: number;
 
   @Property({ onCreate: () => new Date() })
   createdAt!: Date;
